@@ -1,0 +1,25 @@
+{
+  "appId": "com.fishout.aquarium",
+  "appName": "Fish Out",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "backgroundColor": "#e6e1d6",
+  "android": {
+    "backgroundColor": "#e6e1d6",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1200,
+      "backgroundColor": "#1d615c",
+      "androidSplashResourceName": "splash",
+      "showSpinner": false
+    },
+    "StatusBar": {
+      "style": "LIGHT",
+      "backgroundColor": "#1d615c"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Fish Out",
+  "description": "A cozy 3D browser-based aquarium management game with procedural freshwater fish, feeding, aquascaping, and collection discovery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

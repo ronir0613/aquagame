@@ -1,0 +1,177 @@
+@import "tailwindcss";
+
+:root {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+
+  --surface-canvas: #e5e1d7;
+  --surface-panel: rgba(247, 245, 240, 0.96);
+  --surface-panel-solid: #f7f5f0;
+  --surface-muted: #ebe7de;
+  --surface-hover: #e1dcd0;
+  --border-subtle: rgba(26, 38, 36, 0.11);
+  --border-strong: rgba(26, 38, 36, 0.22);
+
+  --ink-primary: #192422;
+  --ink-secondary: #4a5956;
+  --ink-muted: #6e7d79;
+
+  --accent-teal: #1d615c;
+  --accent-teal-hover: #174f4b;
+  --accent-gold: #a36c24;
+  --accent-coral: #b9533e;
+  --accent-sage: #4a7c59;
+  --accent-sky: #346f8c;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  touch-action: manipulation;
+  overscroll-behavior: none;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.safe-top {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+
+.safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.safe-left {
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+}
+
+.safe-right {
+  padding-right: max(0.75rem, env(safe-area-inset-right));
+}
+
+/* Custom sleek range input for heater control */
+input[type="range"].aquarium-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #5e8ea6 0%, #589477 48%, #c9834e 100%);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].aquarium-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #f7f5f0;
+  border: 2px solid #1d615c;
+  box-shadow: 0 2px 6px rgba(25, 36, 34, 0.25);
+  transition: transform 150ms ease;
+}
+
+input[type="range"].aquarium-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+input[type="range"].aquarium-slider::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #f7f5f0;
+  border: 2px solid #1d615c;
+  box-shadow: 0 2px 6px rgba(25, 36, 34, 0.25);
+}
+
+/* Thin subtle scrollbar inside side panels/bottom sheets */
+.panel-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(26, 38, 36, 0.2) transparent;
+}
+
+.panel-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.panel-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.panel-scroll::-webkit-scrollbar-thumb {
+  background: rgba(26, 38, 36, 0.2);
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.toast-enter {
+  animation: toastSlideIn 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes panelFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.panel-enter {
+  animation: panelFadeUp 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes fishBounce {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.celebrate-bounce {
+  animation: fishBounce 600ms ease-in-out 2;
+}
