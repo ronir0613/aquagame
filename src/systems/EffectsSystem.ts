@@ -1,4 +1,4 @@
-import { TANK_HALF_D, TANK_HALF_W, WATER_SURFACE_Y } from '../utils/terrain';
+import { getTankBounds, WATER_SURFACE_Y } from '../utils/terrain';
 
 export interface SparkleParticle {
   x: number;
@@ -67,11 +67,12 @@ class WorldEffectsManager {
 
   public spawnPearl(): void {
     if (this.pearls.length >= 2) return;
+    const { halfW, halfD } = getTankBounds();
     this.pearls.push({
       id: pearlIdCounter++,
-      x: (Math.random() - 0.5) * (TANK_HALF_W * 1.45),
+      x: (Math.random() - 0.5) * (halfW * 1.45),
       y: -1.15,
-      z: (Math.random() - 0.5) * (TANK_HALF_D * 0.9),
+      z: (Math.random() - 0.5) * (halfD * 0.9),
       vy: 0.14 + Math.random() * 0.08,
       age: 0,
       maxAge: 19,

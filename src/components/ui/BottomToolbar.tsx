@@ -1,17 +1,23 @@
 import {
+  ArrowDown,
+  ArrowUp,
   BookOpen,
   ChevronDown,
   ChevronUp,
   Droplets,
+  Equal,
   Eye,
   Fish,
+  Mountain,
   Move,
+  RotateCcw,
   RotateCw,
   ShoppingBag,
   Sparkles,
   Target,
   Trash2,
   Trees,
+  Waves,
   X,
 } from 'lucide-react';
 import { DECORATION_MAP } from '../../data/decorations';
@@ -48,6 +54,11 @@ export function BottomToolbar() {
   const removeDecoration = useGameStore((s) => s.removeDecoration);
   const rotatePlacement = useGameStore((s) => s.rotatePlacement);
   const cancelPlacement = useGameStore((s) => s.cancelPlacement);
+  const terrainBrush = useGameStore((s) => s.terrainBrush);
+  const terrainBrushSize = useGameStore((s) => s.terrainBrushSize);
+  const setTerrainBrush = useGameStore((s) => s.setTerrainBrush);
+  const setTerrainBrushSize = useGameStore((s) => s.setTerrainBrushSize);
+  const resetCustomTerrain = useGameStore((s) => s.resetCustomTerrain);
 
   const conditions = useGameStore((s) => s.conditions);
   const rewardReady = canClaimDailyReward(progress);
@@ -146,6 +157,89 @@ export function BottomToolbar() {
           >
             <X size={14} />
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Contextual floating brush bar during Free-Roam Terrain Sculpting
+  if (interactionMode === 'sculpt') {
+    const brushes = [
+      { id: 'raise' as const, label: 'Raise', icon: <ArrowUp size={14} />, activeBg: 'bg-[#1d615c]' },
+      { id: 'lower' as const, label: 'Lower', icon: <ArrowDown size={14} />, activeBg: 'bg-[#b9533e]' },
+      { id: 'smooth' as const, label: 'Smooth', icon: <Waves size={14} />, activeBg: 'bg-[#3d6c87]' },
+      { id: 'flatten' as const, label: 'Level', icon: <Equal size={14} />, activeBg: 'bg-[#a36c24]' },
+    ];
+    const sizes = [
+      { label: 'S', value: 0.58 },
+      { label: 'M', value: 0.95 },
+      { label: 'L', value: 1.45 },
+    ];
+    return (
+      <div className="fixed bottom-0 inset-x-0 z-30 flex flex-col items-center gap-1.5 safe-bottom px-2 pb-3 md:pb-5 pointer-events-none">
+        <div
+          className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-2 rounded-2xl border shadow-lg max-w-[97vw] overflow-x-auto"
+          style={{
+            backgroundColor: 'var(--surface-panel)',
+            borderColor: 'var(--border-strong)',
+          }}
+        >
+          <div className="flex items-center gap-1 pr-1.5 border-r border-[#192422]/10 shrink-0">
+            {brushes.map((b) => {
+              const active = terrainBrush === b.id;
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => setTerrainBrush(b.id)}
+                  className={`min-h-[38px] px-2.5 rounded-xl flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active ? `${b.activeBg} text-[#f7f5f0]` : 'bg-[#ebe7de] hover:bg-[#ded9cd] text-[#192422]'
+                  }`}
+                >
+                  {b.icon}
+                  <span>{b.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-1 pr-1.5 border-r border-[#192422]/10 shrink-0">
+            {sizes.map((sz) => {
+              const active = Math.abs(terrainBrushSize - sz.value) < 0.1;
+              return (
+                <button
+                  key={sz.label}
+                  type="button"
+                  onClick={() => setTerrainBrushSize(sz.value)}
+                  className={`min-w-[34px] min-h-[38px] rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                    active ? 'bg-[#192422] text-[#f7f5f0]' : 'bg-[#ebe7de] hover:bg-[#ded9cd] text-[#192422]'
+                  }`}
+                  title={`Brush size ${sz.label}`}
+                >
+                  {sz.label}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={resetCustomTerrain}
+            className="min-h-[38px] px-2.5 flex items-center gap-1 rounded-xl bg-[#ebe7de] hover:bg-[#ecd7d2] text-[#4a5956] hover:text-[#b9533e] text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+            title="Reset sand to current terrain preset"
+          >
+            <RotateCcw size={14} />
+            Reset
+          </button>
+          <button
+            type="button"
+            onClick={() => setInteractionMode('inspect')}
+            className="min-h-[38px] px-3 flex items-center gap-1 rounded-xl bg-[#192422] hover:bg-[#2a3836] text-[#f7f5f0] text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Done
+          </button>
+        </div>
+        <div className="text-[11px] font-medium text-[#192422] flex items-center gap-1.5">
+          <Mountain size={12} className="text-[#1d615c]" />
+          <span>Drag anywhere on the sand to sculpt hills, valleys & riverbeds</span>
         </div>
       </div>
     );
@@ -258,6 +352,16 @@ export function BottomToolbar() {
             }}
             icon={<Move size={17} />}
             label="Move"
+          />
+
+          <DockButton
+            active={false}
+            onClick={() => {
+              setInteractionMode('sculpt');
+              if (activePanel !== 'none') setActivePanel('none');
+            }}
+            icon={<Mountain size={17} />}
+            label="Sculpt"
           />
 
           <div className="w-px h-7 bg-[#192422]/10 mx-0.5 shrink-0 hidden sm:block" aria-hidden="true" />

@@ -1,6 +1,6 @@
 import { FOOD_TYPE_MAP } from '../data/gameplay';
 import type { FoodTypeId } from '../types/game';
-import { groundHeightAt, TANK_HALF_D, TANK_HALF_W, WATER_SURFACE_Y } from '../utils/terrain';
+import { getTankBounds, groundHeightAt, WATER_SURFACE_Y } from '../utils/terrain';
 
 export interface FoodParticle {
   id: number;
@@ -30,8 +30,9 @@ class FeedingSimulation {
   public biteRipples: Array<{ x: number; y: number; z: number; age: number }> = [];
 
   public dropFoodBurst(x: number, z: number, count = 4, foodType: FoodTypeId = 'flakes'): void {
-    const clampedX = Math.max(-TANK_HALF_W + 0.45, Math.min(TANK_HALF_W - 0.45, x));
-    const clampedZ = Math.max(-TANK_HALF_D + 0.45, Math.min(TANK_HALF_D - 0.45, z));
+    const { halfW, halfD } = getTankBounds();
+    const clampedX = Math.max(-halfW + 0.45, Math.min(halfW - 0.45, x));
+    const clampedZ = Math.max(-halfD + 0.45, Math.min(halfD - 0.45, z));
     const def = FOOD_TYPE_MAP[foodType];
     for (let i = 0; i < count; i++) {
       this.particles.push({
@@ -90,8 +91,9 @@ class FeedingSimulation {
         p.vy += (sinkSpeed - p.vy) * Math.min(1, dt * 1.6);
         p.y += p.vy * dt;
 
-        const maxX = TANK_HALF_W - 0.3;
-        const maxZ = TANK_HALF_D - 0.3;
+        const { halfW, halfD } = getTankBounds();
+        const maxX = halfW - 0.3;
+        const maxZ = halfD - 0.3;
         if (p.x < -maxX) { p.x = -maxX; p.vx = Math.abs(p.vx) * 0.5; }
         if (p.x > maxX) { p.x = maxX; p.vx = -Math.abs(p.vx) * 0.5; }
         if (p.z < -maxZ) { p.z = -maxZ; p.vz = Math.abs(p.vz) * 0.5; }

@@ -149,9 +149,37 @@ export type RoomThemeId =
   | 'coastal_loft';
 
 export type RoomCatId = 'ginger' | 'tuxedo' | 'cream' | 'calico' | 'none';
-export type RoomPropsId = 'cozy_desk' | 'collector' | 'minimal';
+export type RoomPropsId =
+  | 'cozy_desk'
+  | 'collector'
+  | 'botanical'
+  | 'zen_corner'
+  | 'atelier'
+  | 'minimal';
+export type TankSizeId = 'standard' | 'wide' | 'grand' | 'panorama';
+export type TerrainPresetId =
+  | 'gentle_slope'
+  | 'valley_path'
+  | 'twin_peaks'
+  | 'island_mound'
+  | 'terraced_canyon'
+  | 'flat_minimal';
+export type PebbleStyleId =
+  | 'mixed_river'
+  | 'obsidian_chips'
+  | 'white_quartz'
+  | 'amber_agate'
+  | 'mossy_cobbles'
+  | 'none';
+export type CatToysId = 'basic_yarn' | 'scratch_tower' | 'feather_playset' | 'luxury_catio';
 
-export type SoundscapeId = 'aquarium' | 'rain_window' | 'ocean_waves' | 'wind_chimes';
+export type SoundscapeId =
+  | 'cozy_piano'
+  | 'lofi_rain'
+  | 'zen_harp'
+  | 'ocean_waves'
+  | 'aquarium'
+  | 'wind_chimes';
 
 export interface CustomizationState {
   frameStyle: TankFrameStyle;
@@ -161,6 +189,10 @@ export interface CustomizationState {
   roomTheme: RoomThemeId;
   roomCat: RoomCatId;
   roomProps: RoomPropsId;
+  tankSize: TankSizeId;
+  terrainPreset: TerrainPresetId;
+  pebbleStyle: PebbleStyleId;
+  catToys: CatToysId;
 }
 
 export interface CustomizationOption<T extends string> {
@@ -296,7 +328,9 @@ export interface GameSettings {
   gameSpeed: 1 | 2 | 4;
 }
 
-export type InteractionMode = 'inspect' | 'feed' | 'decorate' | 'arrange';
+export type TerrainBrushMode = 'raise' | 'lower' | 'smooth' | 'flatten';
+
+export type InteractionMode = 'inspect' | 'feed' | 'decorate' | 'arrange' | 'sculpt';
 
 export type ActivePanel =
   | 'none'
@@ -327,6 +361,7 @@ export interface PersistedGameState {
   ownedUpgrades: UpgradeId[];
   ownedStyles: string[];
   customization: CustomizationState;
+  customTerrain?: number[];
   conditions: TankConditions;
   progress: PlayerProgress;
   settings: GameSettings;

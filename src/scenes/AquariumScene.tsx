@@ -4,19 +4,17 @@ import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import { DECORATION_MAP } from '../data/decorations';
+import { DECORATION_MAP, TANK_SIZE_MAP } from '../data/decorations';
 import { CAMERA_PRESET_MAP } from '../data/gameplay';
 import { useGameStore } from '../store/gameStore';
 import { worldEffects } from '../systems/EffectsSystem';
 import { feedingSystem } from '../systems/FeedingSystem';
 import { createSampledDayNight, sampleDayNightInto } from '../utils/dayNight';
 import {
+  applyTerrainBrush,
   clampPlacementPosition,
-  TANK_DEPTH,
-  TANK_HALF_D,
-  TANK_HALF_W,
+  groundHeightAt,
   TANK_HEIGHT,
-  TANK_WIDTH,
   WATER_SURFACE_Y,
 } from '../utils/terrain';
 import { detectSoftwareGl, isWebGLAvailable } from '../utils/webgl';
@@ -75,9 +73,17 @@ function SceneRig({
   const followFishId = useGameStore((s) => s.followFishId);
   const photoRequestTick = useGameStore((s) => s.photoRequestTick);
   const photoScale = useGameStore((s) => s.photoScale);
+  const tankSize = useGameStore((s) => s.customization.tankSize);
+  const sizeDef = TANK_SIZE_MAP[tankSize] ?? TANK_SIZE_MAP.standard;
+  const tankWidth = sizeDef.width;
+  const tankDepth = sizeDef.depth;
+  const halfW = tankWidth / 2;
+  const halfD = tankDepth / 2;
+  const distScale = tankWidth / 8.4;
 
   const consumeFoodDrop = useGameStore((s) => s.consumeFoodDrop);
   const confirmPlacement = useGameStore((s) => s.confirmPlacement);
+  const commitCustomTerrain = useGameStore((s) => s.commitCustomTerrain);
   const selectFish = useGameStore((s) => s.selectFish);
   const pushToast = useGameStore((s) => s.pushToast);
 
@@ -89,6 +95,11 @@ function SceneRig({
   const fillLightRef = useRef<THREE.DirectionalLight>(null);
   const backPointRef = useRef<THREE.PointLight>(null);
   const lampPointRef = useRef<THREE.PointLight>(null);
+  const sculptBrushRef = useRef<THREE.Mesh>(null);
+  const sculptingRef = useRef(false);
+  const sculptPointRef = useRef<{ x: number; z: number } | null>(null);
+  const flattenTargetYRef = useRef<number | undefined>(undefined);
+  const sculptDirtyRef = useRef(false);
   const transitioningRef = useRef(false);
   const prevPhotoTickRef = useRef(photoRequestTick);
   const [ghostPos, setGhostPos] = useState<{ x: number; z: number; valid: boolean } | null>(null);
@@ -130,28 +141,51 @@ function SceneRig({
     transitioningRef.current = true;
   }, [cameraPreset, cameraTriggerTick]);
 
-  // Responsive initial framing on orientation/viewport change
+  // Responsive framing on orientation/viewport or tank size change
   useEffect(() => {
     const isPortrait = size.height > size.width;
     if (cameraPreset === 'front' && !followFishId) {
-      if (isPortrait) {
-        camera.position.set(0, 1.4, 16.2);
-      } else {
-        camera.position.set(-0.2, 1.35, 13.0);
-      }
+      const baseZ = isPortrait ? 16.2 : 13.0;
+      camera.position.set(-0.2, 1.35 + (distScale - 1) * 0.9, Math.min(22.5, baseZ * distScale));
       camera.updateProjectionMatrix();
       if (controlsRef.current) {
         controlsRef.current.target.set(-0.15, -0.22, 0);
         controlsRef.current.update();
       }
     }
-  }, [size.width, size.height, camera, cameraPreset, followFishId]);
+  }, [size.width, size.height, camera, cameraPreset, followFishId, distScale]);
 
   useEffect(() => {
     if (interactionMode !== 'decorate' || !placingType) {
       setGhostPos(null);
     }
+    if (interactionMode !== 'sculpt') {
+      sculptingRef.current = false;
+      sculptPointRef.current = null;
+      flattenTargetYRef.current = undefined;
+      if (sculptBrushRef.current) sculptBrushRef.current.visible = false;
+    }
   }, [interactionMode, placingType]);
+
+  // Ensure sculpt strokes commit cleanly if pointer is released outside canvas
+  useEffect(() => {
+    const onGlobalUp = () => {
+      if (sculptingRef.current) {
+        sculptingRef.current = false;
+        flattenTargetYRef.current = undefined;
+        if (sculptDirtyRef.current) {
+          sculptDirtyRef.current = false;
+          commitCustomTerrain();
+        }
+      }
+    };
+    window.addEventListener('pointerup', onGlobalUp);
+    window.addEventListener('pointercancel', onGlobalUp);
+    return () => {
+      window.removeEventListener('pointerup', onGlobalUp);
+      window.removeEventListener('pointercancel', onGlobalUp);
+    };
+  }, [commitCustomTerrain]);
 
   const checkPlacementValid = useMemo(() => {
     return (x: number, z: number) => {
@@ -176,8 +210,8 @@ function SceneRig({
     const foodType = useGameStore.getState().selectedFoodType;
     const ok = consumeFoodDrop(foodType);
     if (!ok) return;
-    const x = THREE.MathUtils.clamp(e.point.x, -TANK_HALF_W + 0.5, TANK_HALF_W - 0.5);
-    const z = THREE.MathUtils.clamp(e.point.z, -TANK_HALF_D + 0.5, TANK_HALF_D - 0.5);
+    const x = THREE.MathUtils.clamp(e.point.x, -halfW + 0.5, halfW - 0.5);
+    const z = THREE.MathUtils.clamp(e.point.z, -halfD + 0.5, halfD - 0.5);
     feedingSystem.dropFoodBurst(x, z, 4, foodType);
   };
 
@@ -206,6 +240,52 @@ function SceneRig({
     }
     confirmPlacement(clamped.x, clamped.z);
     setGhostPos(null);
+  };
+
+  const applySculptPoint = (x: number, z: number, strengthMult = 1) => {
+    const storeState = useGameStore.getState();
+    const changed = applyTerrainBrush(
+      x,
+      z,
+      storeState.terrainBrush,
+      storeState.terrainBrushSize,
+      0.065 * strengthMult,
+      flattenTargetYRef.current
+    );
+    if (changed) {
+      sculptDirtyRef.current = true;
+    }
+  };
+
+  const handleSculptDown = (e: ThreeEvent<PointerEvent>) => {
+    if (interactionMode !== 'sculpt') return;
+    e.stopPropagation();
+    const x = THREE.MathUtils.clamp(e.point.x, -halfW + 0.12, halfW - 0.12);
+    const z = THREE.MathUtils.clamp(e.point.z, -halfD + 0.12, halfD - 0.12);
+    sculptingRef.current = true;
+    sculptPointRef.current = { x, z };
+    flattenTargetYRef.current = groundHeightAt(x, z);
+    applySculptPoint(x, z, 1.15);
+  };
+
+  const handleSculptMove = (e: ThreeEvent<PointerEvent>) => {
+    if (interactionMode !== 'sculpt') return;
+    e.stopPropagation();
+    const x = THREE.MathUtils.clamp(e.point.x, -halfW + 0.12, halfW - 0.12);
+    const z = THREE.MathUtils.clamp(e.point.z, -halfD + 0.12, halfD - 0.12);
+    sculptPointRef.current = { x, z };
+    if (sculptingRef.current) {
+      applySculptPoint(x, z, 0.72);
+    }
+  };
+
+  const handleSculptUp = () => {
+    sculptingRef.current = false;
+    flattenTargetYRef.current = undefined;
+    if (sculptDirtyRef.current) {
+      sculptDirtyRef.current = false;
+      commitCustomTerrain();
+    }
   };
 
   // Smooth continuous 24h day/night lighting + camera preset transitions & Follow-Fish cam
@@ -257,6 +337,33 @@ function SceneRig({
       lampPointRef.current.intensity = THREE.MathUtils.lerp(3.2, 2.35, nf);
     }
 
+    // Continuous smooth sculpting while holding cursor/finger in place + glowing brush contour ring
+    if (storeState.interactionMode === 'sculpt') {
+      const sp = sculptPointRef.current;
+      if (sculptingRef.current && sp) {
+        applySculptPoint(sp.x, sp.z, dt * 11.5);
+      }
+      if (sculptBrushRef.current) {
+        if (sp) {
+          sculptBrushRef.current.visible = true;
+          sculptBrushRef.current.position.set(sp.x, groundHeightAt(sp.x, sp.z) + 0.055, sp.z);
+          sculptBrushRef.current.scale.setScalar(storeState.terrainBrushSize);
+          const mat = sculptBrushRef.current.material as THREE.MeshBasicMaterial;
+          mat.color.set(
+            storeState.terrainBrush === 'raise'
+              ? '#2c9c87'
+              : storeState.terrainBrush === 'lower'
+              ? '#d47c4a'
+              : storeState.terrainBrush === 'smooth'
+              ? '#6ea8c9'
+              : '#c9a646'
+          );
+        } else {
+          sculptBrushRef.current.visible = false;
+        }
+      }
+    }
+
     const controls = controlsRef.current;
     if (!controls) return;
 
@@ -279,8 +386,13 @@ function SceneRig({
     if (transitioningRef.current) {
       const preset = CAMERA_PRESET_MAP[cameraPreset];
       const isPortrait = size.height > size.width;
-      const zScale = isPortrait && cameraPreset === 'front' ? 1.42 : 1;
-      _camGoalVec.set(preset.position[0], preset.position[1], preset.position[2] * zScale);
+      const portraitMult = isPortrait && cameraPreset === 'front' ? 1.42 : 1;
+      const sizeMult = cameraPreset === 'closeup' ? 1 : distScale;
+      _camGoalVec.set(
+        preset.position[0] * sizeMult,
+        preset.position[1] + (sizeMult - 1) * 0.7,
+        Math.min(23.5, preset.position[2] * portraitMult * sizeMult)
+      );
       _targetVec.set(preset.target[0], preset.target[1], preset.target[2]);
 
       camera.position.lerp(_camGoalVec, Math.min(1, dt * 4.8));
@@ -307,12 +419,12 @@ function SceneRig({
         color="#fff6e3"
         castShadow={!isSoftwareGl && !lowQuality}
         shadow-mapSize={[1024, 1024]}
-        shadow-camera-left={-6.5}
-        shadow-camera-right={6.5}
-        shadow-camera-top={5.5}
-        shadow-camera-bottom={-5.5}
+        shadow-camera-left={-9.0}
+        shadow-camera-right={9.0}
+        shadow-camera-top={6.5}
+        shadow-camera-bottom={-6.5}
         shadow-camera-near={1}
-        shadow-camera-far={20}
+        shadow-camera-far={24}
         shadow-bias={-0.0005}
         shadow-normalBias={0.02}
       />
@@ -352,11 +464,11 @@ function SceneRig({
             rotation={[-Math.PI / 2, 0, 0]}
             onPointerDown={handleFeedTap}
           >
-            <planeGeometry args={[TANK_WIDTH, TANK_DEPTH]} />
+            <planeGeometry args={[tankWidth, tankDepth]} />
             <meshBasicMaterial visible={false} />
           </mesh>
-          <mesh position={[0, 0, TANK_HALF_D + 0.02]} onPointerDown={handleFeedTap}>
-            <planeGeometry args={[TANK_WIDTH, TANK_HEIGHT]} />
+          <mesh position={[0, 0, halfD + 0.02]} onPointerDown={handleFeedTap}>
+            <planeGeometry args={[tankWidth, TANK_HEIGHT]} />
             <meshBasicMaterial visible={false} />
           </mesh>
         </group>
@@ -369,9 +481,33 @@ function SceneRig({
           onPointerMove={handleDecorMove}
           onPointerDown={handleDecorClick}
         >
-          <planeGeometry args={[TANK_WIDTH, TANK_DEPTH]} />
+          <planeGeometry args={[tankWidth, tankDepth]} />
           <meshBasicMaterial visible={false} />
         </mesh>
+      )}
+
+      {interactionMode === 'sculpt' && (
+        <group>
+          <mesh
+            position={[0, -1.35, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            onPointerDown={handleSculptDown}
+            onPointerMove={handleSculptMove}
+            onPointerUp={handleSculptUp}
+            onPointerOut={() => {
+              if (!sculptingRef.current) {
+                sculptPointRef.current = null;
+              }
+            }}
+          >
+            <planeGeometry args={[tankWidth, tankDepth]} />
+            <meshBasicMaterial visible={false} />
+          </mesh>
+          <mesh ref={sculptBrushRef} rotation={[-Math.PI / 2, 0, 0]} visible={false} renderOrder={12}>
+            <ringGeometry args={[0.88, 1.0, 40]} />
+            <meshBasicMaterial color="#2c9c87" transparent opacity={0.92} depthWrite={false} />
+          </mesh>
+        </group>
       )}
 
       <OrbitControls
@@ -380,12 +516,12 @@ function SceneRig({
         dampingFactor={0.07}
         enablePan={false}
         minDistance={4.8}
-        maxDistance={18.5}
+        maxDistance={26}
         minPolarAngle={Math.PI * 0.16}
         maxPolarAngle={Math.PI * 0.58}
         minAzimuthAngle={-Math.PI * 0.42}
         maxAzimuthAngle={Math.PI * 0.42}
-        enabled={interactionMode !== 'decorate'}
+        enabled={interactionMode !== 'decorate' && interactionMode !== 'sculpt'}
         onStart={() => {
           transitioningRef.current = false;
         }}
@@ -433,7 +569,7 @@ export function AquariumScene() {
       } ${
         interactionMode === 'feed'
           ? 'cursor-crosshair'
-          : interactionMode === 'decorate'
+          : interactionMode === 'decorate' || interactionMode === 'sculpt'
           ? 'cursor-cell'
           : 'cursor-grab active:cursor-grabbing'
       }`}

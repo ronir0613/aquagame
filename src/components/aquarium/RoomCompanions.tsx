@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { TANK_SIZE_MAP } from '../../data/decorations';
 import { useGameStore } from '../../store/gameStore';
 import type { RoomCatId } from '../../types/game';
 import { createSampledDayNight, sampleDayNightInto } from '../../utils/dayNight';
-import { TANK_FLOOR_Y, TANK_WIDTH } from '../../utils/terrain';
+import { TANK_FLOOR_Y } from '../../utils/terrain';
 
 const FLOOR_Y = TANK_FLOOR_Y - 3.02;
 const PERCH_Y = TANK_FLOOR_Y - 0.14;
@@ -294,17 +295,34 @@ function LoadedCatModel({
 export function RoomCompanions() {
   const roomCat = useGameStore((s) => s.customization.roomCat ?? 'ginger');
   const roomProps = useGameStore((s) => s.customization.roomProps ?? 'cozy_desk');
+  const catToys = useGameStore((s) => s.customization.catToys ?? 'basic_yarn');
+  const tankSize = useGameStore((s) => s.customization.tankSize);
   const petRoomCat = useGameStore((s) => s.petRoomCat);
+  const playWithCatToy = useGameStore((s) => s.playWithCatToy);
+
+  const sizeDef = TANK_SIZE_MAP[tankSize] ?? TANK_SIZE_MAP.standard;
+  const tankWidth = sizeDef.width;
+  const halfW = tankWidth / 2;
+  const leftPerchX = -(halfW + 1.04);
+  const rightTableX = halfW + 1.22;
 
   const lampShadeMatRef = useRef<THREE.MeshStandardMaterial>(null);
   const lampLightRef = useRef<THREE.PointLight>(null);
   const steamARef = useRef<THREE.Mesh>(null);
   const steamBRef = useRef<THREE.Mesh>(null);
   const steamCRef = useRef<THREE.Mesh>(null);
+  const bellSwingRef = useRef<THREE.Group>(null);
+  const featherWandRef = useRef<THREE.Group>(null);
+  const yarnRef = useRef<THREE.Group>(null);
   const happyTimerRef = useRef(0);
+  const toyBounceRef = useRef(0);
 
-  useFrame((state) => {
+  useFrame((state, delta) => {
+    const dt = Math.min(delta, 0.05);
     const t = state.clock.elapsedTime;
+    if (toyBounceRef.current > 0) {
+      toyBounceRef.current = Math.max(0, toyBounceRef.current - dt);
+    }
 
     // Warm desk lamp responds smoothly to day/night cycle
     const hour = useGameStore.getState().settings.timeOfDay;
@@ -315,6 +333,22 @@ export function RoomCompanions() {
     }
     if (lampLightRef.current) {
       lampLightRef.current.intensity = 0.2 + nf * 2.1;
+    }
+
+    // Subtle playful sway on interactive cat toys
+    const boost = toyBounceRef.current;
+    if (bellSwingRef.current) {
+      bellSwingRef.current.rotation.z =
+        Math.sin(t * (boost > 0 ? 11.5 : 1.6)) * (0.08 + boost * 0.42);
+    }
+    if (featherWandRef.current) {
+      featherWandRef.current.rotation.z =
+        -0.25 + Math.sin(t * (boost > 0 ? 13 : 2.1)) * (0.07 + boost * 0.36);
+    }
+    if (yarnRef.current) {
+      yarnRef.current.position.y =
+        boost > 0 ? Math.abs(Math.sin(boost * 12)) * 0.12 : 0;
+      yarnRef.current.rotation.z = boost > 0 ? Math.sin(boost * 14) * 0.35 : 0;
     }
 
     // Rising gentle steam wisps above the ceramic tea mug
@@ -333,18 +367,29 @@ export function RoomCompanions() {
 
   const handleCatClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
-    happyTimerRef.current = 1.8;
+    happyTimerRef.current = 1.9;
     petRoomCat();
   };
 
-  const showCozy = roomProps === 'cozy_desk' || roomProps === 'collector';
-  const showCollector = roomProps === 'collector';
+  const handleToyClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    toyBounceRef.current = 1.6;
+    happyTimerRef.current = 2.1;
+    playWithCatToy();
+  };
+
+  const showCozy = roomProps !== 'minimal';
+  const showCollector =
+    roomProps === 'collector' || roomProps === 'zen_corner' || roomProps === 'atelier';
+  const showBotanical = roomProps === 'botanical' || roomProps === 'atelier';
+  const showZen = roomProps === 'zen_corner';
+  const showAtelier = roomProps === 'atelier';
 
   return (
     <group name="room_companions">
-      {/* BUNDLED CC0 3D CAT ASSET ON A COZY WOODEN SIDE PERCH (flush beside left credenza) */}
+      {/* BUNDLED CC0 3D CAT ASSET ON A COZY WOODEN SIDE PERCH (shifts with tank width) */}
       {roomCat !== 'none' && (
-        <group position={[-5.24, 0, 0.42]} onClick={handleCatClick}>
+        <group position={[leftPerchX, 0, 0.42]} onClick={handleCatClick}>
           {/* Grounded wooden perch stand with slim tapered legs (clears credenza edge at -4.48) */}
           <mesh position={[0, PERCH_Y - 0.08, 0]} castShadow receiveShadow>
             <boxGeometry args={[1.48, 0.16, 1.82]} />
@@ -384,46 +429,160 @@ export function RoomCompanions() {
         </group>
       )}
 
-      {/* COZY EXTERIOR HOME PROPS & TOYS */}
-      {showCozy && (
-        <group>
-          {/* Yarn ball & tiny wooden mouse toy right on the front edge of the cat perch */}
-          <group position={[-4.82, PERCH_Y, 1.12]}>
-            <mesh position={[0, 0.13, 0]} castShadow>
-              <sphereGeometry args={[0.13, 16, 12]} />
-              <meshStandardMaterial color="#c96b54" roughness={0.96} />
+      {/* INTERACTIVE CAT TOYS (click any toy to play, trigger meow & hearts!) */}
+      <group
+        position={[leftPerchX + 0.42, PERCH_Y, 1.12]}
+        onClick={handleToyClick}
+        onPointerOver={() => {
+          document.body.style.cursor = 'pointer';
+        }}
+        onPointerOut={() => {
+          document.body.style.cursor = 'auto';
+        }}
+      >
+        <group ref={yarnRef}>
+          {/* Coral Yarn Ball */}
+          <mesh position={[0, 0.13, 0]} castShadow>
+            <sphereGeometry args={[0.13, 16, 12]} />
+            <meshStandardMaterial color="#c96b54" roughness={0.96} />
+          </mesh>
+          <mesh position={[0, 0.13, 0]} rotation={[0.6, 0.4, 0]}>
+            <torusGeometry args={[0.126, 0.013, 6, 18]} />
+            <meshStandardMaterial color="#b35942" roughness={0.96} />
+          </mesh>
+          <mesh position={[0, 0.13, 0]} rotation={[-0.5, 1.2, 0.3]}>
+            <torusGeometry args={[0.126, 0.012, 6, 18]} />
+            <meshStandardMaterial color="#d9876e" roughness={0.96} />
+          </mesh>
+          {/* Tiny wooden toy mouse */}
+          <group position={[-0.42, 0.075, 0.02]} rotation={[0, 0.55, 0]}>
+            <mesh scale={[1.4, 0.85, 0.85]} castShadow>
+              <sphereGeometry args={[0.078, 10, 8]} />
+              <meshStandardMaterial color="#a69580" roughness={0.8} />
             </mesh>
-            <mesh position={[0, 0.13, 0]} rotation={[0.6, 0.4, 0]}>
-              <torusGeometry args={[0.126, 0.013, 6, 18]} />
-              <meshStandardMaterial color="#b35942" roughness={0.96} />
+            <mesh position={[0.068, 0.05, 0.04]}>
+              <sphereGeometry args={[0.026, 8, 8]} />
+              <meshStandardMaterial color="#d4a69e" roughness={0.8} />
             </mesh>
-            <mesh position={[0, 0.13, 0]} rotation={[-0.5, 1.2, 0.3]}>
-              <torusGeometry args={[0.126, 0.012, 6, 18]} />
-              <meshStandardMaterial color="#d9876e" roughness={0.96} />
+            <mesh position={[0.068, 0.05, -0.04]}>
+              <sphereGeometry args={[0.026, 8, 8]} />
+              <meshStandardMaterial color="#d4a69e" roughness={0.8} />
             </mesh>
-            {/* Tiny wooden toy mouse */}
-            <group position={[-0.4, 0.075, 0.02]} rotation={[0, 0.55, 0]}>
-              <mesh scale={[1.4, 0.85, 0.85]} castShadow>
-                <sphereGeometry args={[0.078, 10, 8]} />
-                <meshStandardMaterial color="#a69580" roughness={0.8} />
-              </mesh>
-              <mesh position={[0.068, 0.05, 0.04]}>
-                <sphereGeometry args={[0.026, 8, 8]} />
-                <meshStandardMaterial color="#d4a69e" roughness={0.8} />
-              </mesh>
-              <mesh position={[0.068, 0.05, -0.04]}>
-                <sphereGeometry args={[0.026, 8, 8]} />
-                <meshStandardMaterial color="#d4a69e" roughness={0.8} />
-              </mesh>
-              <mesh position={[-0.14, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
-                <cylinderGeometry args={[0.008, 0.008, 0.14, 5]} />
-                <meshStandardMaterial color="#d4a69e" roughness={0.8} />
-              </mesh>
-            </group>
+            <mesh position={[-0.14, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.008, 0.008, 0.14, 5]} />
+              <meshStandardMaterial color="#d4a69e" roughness={0.8} />
+            </mesh>
+          </group>
+        </group>
+
+        {/* Catnip fish plush for feather_playset / luxury_catio */}
+        {(catToys === 'feather_playset' || catToys === 'luxury_catio') && (
+          <group position={[-0.78, 0.08, -0.18]} rotation={[0, -0.45, 0]}>
+            <mesh scale={[1.6, 0.72, 0.75]} castShadow>
+              <sphereGeometry args={[0.1, 12, 10]} />
+              <meshStandardMaterial color="#4a9e95" roughness={0.92} />
+            </mesh>
+            <mesh position={[-0.18, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+              <coneGeometry args={[0.075, 0.14, 4]} />
+              <meshStandardMaterial color="#3c7f77" roughness={0.9} />
+            </mesh>
+          </group>
+        )}
+      </group>
+
+      {/* Floor Scratching Post / Feather Playset / Luxury Cat Tree beside left perch */}
+      {(catToys === 'scratch_tower' ||
+        catToys === 'feather_playset' ||
+        catToys === 'luxury_catio') && (
+        <group
+          position={[leftPerchX - 1.18, FLOOR_Y, -0.25]}
+          onClick={handleToyClick}
+          onPointerOver={() => {
+            document.body.style.cursor = 'pointer';
+          }}
+          onPointerOut={() => {
+            document.body.style.cursor = 'auto';
+          }}
+        >
+          {/* Weighted plush base */}
+          <mesh position={[0, 0.09, 0]} castShadow receiveShadow>
+            <boxGeometry args={[1.05, 0.18, 1.05]} />
+            <meshStandardMaterial color="#dfd4c2" roughness={0.92} />
+          </mesh>
+          {/* Sisal scratching column */}
+          <mesh position={[0, 1.05, 0]} castShadow>
+            <cylinderGeometry args={[0.13, 0.14, 1.8, 14]} />
+            <meshStandardMaterial color="#c9b086" roughness={0.96} />
+          </mesh>
+          {/* Top plush platform */}
+          <mesh position={[0, 1.98, 0]} castShadow receiveShadow>
+            <cylinderGeometry args={[0.42, 0.44, 0.14, 18]} />
+            <meshStandardMaterial color="#ebe2d2" roughness={0.95} />
+          </mesh>
+          {/* Swinging dangling brass bell ball */}
+          <group ref={bellSwingRef} position={[0.36, 1.92, 0.12]}>
+            <mesh position={[0, -0.24, 0]}>
+              <cylinderGeometry args={[0.008, 0.008, 0.48, 5]} />
+              <meshStandardMaterial color="#8f7556" roughness={0.8} />
+            </mesh>
+            <mesh position={[0, -0.5, 0]} castShadow>
+              <sphereGeometry args={[0.085, 12, 10]} />
+              <meshStandardMaterial color="#d4a04a" metalness={0.78} roughness={0.28} />
+            </mesh>
           </group>
 
+          {/* Spring feather wand teaser */}
+          {(catToys === 'feather_playset' || catToys === 'luxury_catio') && (
+            <group ref={featherWandRef} position={[-0.32, 0.18, 0.34]} rotation={[0, 0, -0.25]}>
+              <mesh position={[0, 0.42, 0]}>
+                <cylinderGeometry args={[0.012, 0.016, 0.85, 6]} />
+                <meshStandardMaterial color="#5d6363" metalness={0.6} roughness={0.35} />
+              </mesh>
+              <mesh position={[0.02, 0.88, 0]} rotation={[0.1, 0, -0.2]}>
+                <coneGeometry args={[0.085, 0.28, 7]} />
+                <meshStandardMaterial color="#4a9e95" roughness={0.85} />
+              </mesh>
+              <mesh position={[-0.03, 0.84, 0.04]} rotation={[-0.2, 0.3, 0.25]}>
+                <coneGeometry args={[0.065, 0.22, 6]} />
+                <meshStandardMaterial color="#e09a68" roughness={0.85} />
+              </mesh>
+            </group>
+          )}
+
+          {/* Extra deluxe condo box + high lounge tier for luxury_catio */}
+          {catToys === 'luxury_catio' && (
+            <group>
+              <mesh position={[-0.28, 0.56, -0.18]} castShadow receiveShadow>
+                <boxGeometry args={[0.78, 0.76, 0.78]} />
+                <meshStandardMaterial color="#9c7858" roughness={0.88} />
+              </mesh>
+              <mesh position={[-0.28, 0.52, 0.22]}>
+                <circleGeometry args={[0.24, 16]} />
+                <meshStandardMaterial color="#3b2f24" roughness={0.96} />
+              </mesh>
+              {/* Tall second lounge post */}
+              <mesh position={[0.32, 1.55, -0.26]} castShadow>
+                <cylinderGeometry args={[0.095, 0.1, 2.75, 12]} />
+                <meshStandardMaterial color="#c9b086" roughness={0.96} />
+              </mesh>
+              <mesh position={[0.32, 2.98, -0.26]} castShadow>
+                <cylinderGeometry args={[0.46, 0.42, 0.18, 20]} />
+                <meshStandardMaterial color="#ebe2d2" roughness={0.95} />
+              </mesh>
+              <mesh position={[0.32, 3.09, -0.26]}>
+                <torusGeometry args={[0.42, 0.065, 8, 22]} />
+                <meshStandardMaterial color="#cbbba2" roughness={0.95} />
+              </mesh>
+            </group>
+          )}
+        </group>
+      )}
+
+      {/* COZY EXTERIOR HOME PROPS */}
+      {showCozy && (
+        <group>
           {/* Steaming ceramic tea mug resting on right credenza ledge */}
-          <group position={[TANK_WIDTH / 2 + 0.56, TANK_FLOOR_Y + 0.02, 0.65]}>
+          <group position={[halfW + 0.56, TANK_FLOOR_Y + 0.02, 0.65]}>
             <mesh position={[0, 0.17, 0]} castShadow>
               <cylinderGeometry args={[0.15, 0.135, 0.34, 16]} />
               <meshStandardMaterial color="#f0ece3" roughness={0.35} />
@@ -452,7 +611,7 @@ export function RoomCompanions() {
           </group>
 
           {/* Matching right side-table holding vintage hardcover books & warm brass table lamp */}
-          <group position={[5.42, 0, -0.32]}>
+          <group position={[rightTableX, 0, -0.32]}>
             <mesh position={[0, PERCH_Y - 0.08, 0]} castShadow receiveShadow>
               <boxGeometry args={[1.58, 0.14, 1.62]} />
               <meshStandardMaterial color="#b89872" roughness={0.68} />
@@ -521,7 +680,7 @@ export function RoomCompanions() {
       {showCollector && (
         <group>
           {/* Sculpted Ceramic Koi Figurine beside left edge of tank */}
-          <group position={[-TANK_WIDTH / 2 - 0.65, TANK_FLOOR_Y + 0.02, 0.35]} rotation={[0, 0.55, 0]}>
+          <group position={[-halfW - 0.65, TANK_FLOOR_Y + 0.02, 0.35]} rotation={[0, 0.55, 0]}>
             <mesh position={[0, 0.06, 0]} castShadow>
               <cylinderGeometry args={[0.24, 0.28, 0.12, 16]} />
               <meshStandardMaterial color="#3c4240" roughness={0.65} />
@@ -541,7 +700,7 @@ export function RoomCompanions() {
           </group>
 
           {/* Mini Terracotta Succulent next to food jar */}
-          <group position={[TANK_WIDTH / 2 + 0.48, TANK_FLOOR_Y + 0.02, -1.02]}>
+          <group position={[halfW + 0.48, TANK_FLOOR_Y + 0.02, -1.02]}>
             <mesh position={[0, 0.14, 0]} castShadow>
               <cylinderGeometry args={[0.18, 0.13, 0.28, 12]} />
               <meshStandardMaterial color="#b86b4b" roughness={0.82} />
@@ -562,7 +721,7 @@ export function RoomCompanions() {
           </group>
 
           {/* Hanging Brass Zen Wind Bell on right */}
-          <group position={[4.55, 3.35, -0.4]}>
+          <group position={[halfW + 0.35, 3.35, -0.4]}>
             <mesh position={[0, 0.7, 0]}>
               <cylinderGeometry args={[0.008, 0.008, 1.4, 5]} />
               <meshStandardMaterial color="#6e5a44" roughness={0.8} />
@@ -574,6 +733,195 @@ export function RoomCompanions() {
             <mesh position={[0, -0.35, 0]}>
               <boxGeometry args={[0.06, 0.28, 0.012]} />
               <meshStandardMaterial color="#dfd4be" roughness={0.9} />
+            </mesh>
+          </group>
+        </group>
+      )}
+
+      {/* BOTANICAL NOOK (tall fiddle-leaf fig, hanging pothos, brass watering can) */}
+      {showBotanical && (
+        <group>
+          {/* Tall floor fiddle-leaf fig plant on the far right */}
+          <group position={[rightTableX + 1.38, FLOOR_Y, -0.75]}>
+            <mesh position={[0, 0.42, 0]} castShadow receiveShadow>
+              <cylinderGeometry args={[0.38, 0.28, 0.84, 16]} />
+              <meshStandardMaterial color="#c97e59" roughness={0.86} />
+            </mesh>
+            <mesh position={[0, 0.82, 0]}>
+              <cylinderGeometry args={[0.34, 0.34, 0.06, 14]} />
+              <meshStandardMaterial color="#423326" roughness={0.98} />
+            </mesh>
+            <mesh position={[0, 1.85, 0]} castShadow>
+              <cylinderGeometry args={[0.04, 0.065, 2.2, 8]} />
+              <meshStandardMaterial color="#6b513b" roughness={0.9} />
+            </mesh>
+            {[0, 1, 2, 3, 4, 5, 6].map((i) => {
+              const a = i * 1.15;
+              const y = 1.65 + i * 0.24;
+              return (
+                <mesh
+                  key={i}
+                  position={[Math.cos(a) * 0.32, y, Math.sin(a) * 0.32]}
+                  rotation={[0.35 + (i % 2) * 0.2, -a, 0.25]}
+                  scale={[1.15, 0.12, 0.78]}
+                  castShadow
+                >
+                  <sphereGeometry args={[0.38, 10, 8]} />
+                  <meshStandardMaterial color={i % 2 === 0 ? '#4d7c54' : '#639463'} roughness={0.7} />
+                </mesh>
+              );
+            })}
+          </group>
+
+          {/* Hanging macrame pothos planter on the left */}
+          <group position={[-halfW - 0.65, 3.05, -0.75]}>
+            <mesh position={[0, 0.85, 0]}>
+              <cylinderGeometry args={[0.01, 0.01, 1.7, 5]} />
+              <meshStandardMaterial color="#d9cfb8" roughness={0.95} />
+            </mesh>
+            <mesh castShadow>
+              <sphereGeometry args={[0.28, 16, 12, 0, Math.PI * 2, Math.PI * 0.42, Math.PI * 0.58]} />
+              <meshStandardMaterial color="#ebe2d2" roughness={0.5} side={THREE.DoubleSide} />
+            </mesh>
+            {[0, 1, 2, 3, 4].map((i) => {
+              const a = (i / 5) * Math.PI * 2;
+              return (
+                <mesh
+                  key={i}
+                  position={[Math.cos(a) * 0.24, -0.18 - (i % 2) * 0.22, Math.sin(a) * 0.24]}
+                  rotation={[0.5, a, 0.3]}
+                  scale={[1.2, 0.16, 0.75]}
+                >
+                  <sphereGeometry args={[0.16, 8, 6]} />
+                  <meshStandardMaterial color="#588f60" roughness={0.72} />
+                </mesh>
+              );
+            })}
+          </group>
+
+          {/* Vintage brushed brass watering can on right table */}
+          <group position={[rightTableX + 0.36, PERCH_Y, 0.46]} rotation={[0, -0.5, 0]}>
+            <mesh position={[0, 0.16, 0]} castShadow>
+              <cylinderGeometry args={[0.11, 0.13, 0.32, 14]} />
+              <meshStandardMaterial color="#c49a4c" metalness={0.82} roughness={0.28} />
+            </mesh>
+            <mesh position={[0.2, 0.18, 0]} rotation={[0, 0, -0.78]}>
+              <cylinderGeometry args={[0.02, 0.032, 0.34, 8]} />
+              <meshStandardMaterial color="#c49a4c" metalness={0.82} roughness={0.28} />
+            </mesh>
+          </group>
+        </group>
+      )}
+
+      {/* ZEN SANCTUARY (glowing shoji floor lantern, woven cushions, bonsai) */}
+      {showZen && (
+        <group>
+          {/* Glowing paper shoji floor lantern */}
+          <group position={[rightTableX + 1.32, FLOOR_Y, 0.22]}>
+            <mesh position={[0, 0.08, 0]} castShadow>
+              <boxGeometry args={[0.64, 0.16, 0.64]} />
+              <meshStandardMaterial color="#5c422c" roughness={0.8} />
+            </mesh>
+            <mesh position={[0, 0.68, 0]} castShadow>
+              <boxGeometry args={[0.5, 1.05, 0.5]} />
+              <meshStandardMaterial
+                color="#fff1d1"
+                emissive="#ffcf82"
+                emissiveIntensity={0.62}
+                roughness={0.88}
+              />
+            </mesh>
+            <mesh position={[0, 1.24, 0]} castShadow>
+              <boxGeometry args={[0.58, 0.08, 0.58]} />
+              <meshStandardMaterial color="#5c422c" roughness={0.8} />
+            </mesh>
+          </group>
+
+          {/* Stacked woven tatami floor cushions */}
+          <group position={[leftPerchX + 0.2, FLOOR_Y, 1.55]}>
+            <mesh position={[0, 0.09, 0]} castShadow receiveShadow>
+              <cylinderGeometry args={[0.58, 0.62, 0.18, 22]} />
+              <meshStandardMaterial color="#8f9e85" roughness={0.96} />
+            </mesh>
+            <mesh position={[0.08, 0.25, -0.04]} castShadow receiveShadow>
+              <cylinderGeometry args={[0.52, 0.56, 0.14, 22]} />
+              <meshStandardMaterial color="#d9c6a3" roughness={0.96} />
+            </mesh>
+          </group>
+
+          {/* Tabletop ceramic bonsai beside right glass */}
+          <group position={[rightTableX - 0.18, PERCH_Y + 0.38, 0.2]}>
+            <mesh position={[0, 0.07, 0]} castShadow>
+              <boxGeometry args={[0.48, 0.14, 0.34]} />
+              <meshStandardMaterial color="#4a5e5c" roughness={0.65} />
+            </mesh>
+            <mesh position={[-0.04, 0.28, 0]} rotation={[0, 0, -0.22]}>
+              <cylinderGeometry args={[0.032, 0.055, 0.38, 8]} />
+              <meshStandardMaterial color="#5e432e" roughness={0.92} />
+            </mesh>
+            <mesh position={[0.08, 0.46, 0]} scale={[1.3, 0.65, 0.9]} castShadow>
+              <sphereGeometry args={[0.2, 12, 10]} />
+              <meshStandardMaterial color="#4b7553" roughness={0.88} />
+            </mesh>
+            <mesh position={[-0.14, 0.38, 0.04]} scale={[1.0, 0.55, 0.8]}>
+              <sphereGeometry args={[0.14, 10, 8]} />
+              <meshStandardMaterial color="#5e8a62" roughness={0.88} />
+            </mesh>
+          </group>
+        </group>
+      )}
+
+      {/* GRAND ATELIER (framed wall diptych, glass terrarium dome, runner rug, brass arc lamp) */}
+      {showAtelier && (
+        <group>
+          {/* Woven studio runner rug grounding the entire aquarium corner */}
+          <mesh position={[0, FLOOR_Y + 0.015, 0.9]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+            <planeGeometry args={[tankWidth + 4.4, 3.6]} />
+            <meshStandardMaterial color="#dfd4c2" roughness={0.98} />
+          </mesh>
+          <mesh position={[0, FLOOR_Y + 0.02, 0.9]} rotation={[-Math.PI / 2, 0, 0]}>
+            <planeGeometry args={[tankWidth + 3.9, 3.1]} />
+            <meshStandardMaterial color="#c9bba4" roughness={0.98} />
+          </mesh>
+
+          {/* Botanical diptych framed wall art behind right & left sides */}
+          {[-halfW - 0.55, halfW + 0.55].map((wx, idx) => (
+            <group key={wx} position={[wx, 2.35, -3.55]}>
+              <mesh castShadow>
+                <boxGeometry args={[1.35, 1.75, 0.06]} />
+                <meshStandardMaterial color="#59402c" roughness={0.62} />
+              </mesh>
+              <mesh position={[0, 0, 0.035]}>
+                <planeGeometry args={[1.15, 1.55]} />
+                <meshStandardMaterial color="#f2ece0" roughness={0.92} />
+              </mesh>
+              <mesh position={[0, 0.05, 0.04]} scale={[0.9, 1.2, 1]}>
+                <circleGeometry args={[0.32, 16]} />
+                <meshStandardMaterial color={idx === 0 ? '#5c8a6e' : '#b87654'} roughness={0.9} />
+              </mesh>
+            </group>
+          ))}
+
+          {/* Glass bell terrarium dome sitting on the right credenza corner */}
+          <group position={[halfW + 0.92, TANK_FLOOR_Y + 0.02, 0.12]}>
+            <mesh position={[0, 0.04, 0]}>
+              <cylinderGeometry args={[0.26, 0.28, 0.08, 16]} />
+              <meshStandardMaterial color="#59402c" roughness={0.75} />
+            </mesh>
+            <mesh position={[0, 0.16, 0]}>
+              <sphereGeometry args={[0.14, 10, 8]} />
+              <meshStandardMaterial color="#54825c" roughness={0.85} />
+            </mesh>
+            <mesh position={[0, 0.26, 0]}>
+              <cylinderGeometry args={[0.24, 0.24, 0.36, 18]} />
+              <meshPhysicalMaterial
+                color="#e8f5f2"
+                transparent
+                opacity={0.28}
+                roughness={0.05}
+                clearcoat={1}
+                depthWrite={false}
+              />
             </mesh>
           </group>
         </group>

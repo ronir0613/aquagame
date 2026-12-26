@@ -1,26 +1,25 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { SUBSTRATE_MAP } from '../../data/decorations';
+import { PEBBLE_STYLE_MAP, SUBSTRATE_MAP, TANK_SIZE_MAP } from '../../data/decorations';
 import { useGameStore } from '../../store/gameStore';
 import type { BackdropThemeId, StandFinishId, TankFrameStyle } from '../../types/game';
 import { createSampledDayNight, sampleDayNightInto } from '../../utils/dayNight';
 import {
+  getLiveTerrainTick,
   groundHeightAt,
-  TANK_DEPTH,
+  setLiveTankDimensions,
+  setLiveTerrainPreset,
   TANK_FLOOR_Y,
-  TANK_HALF_D,
-  TANK_HALF_W,
   TANK_HEIGHT,
   TANK_TOP_Y,
-  TANK_WIDTH,
   WATER_SURFACE_Y,
 } from '../../utils/terrain';
 import { getOakWoodTexture, getSubstrateTexture } from '../../utils/textures';
 
 const BUBBLE_COUNT = 64;
 const MOTE_COUNT = 75;
-const MICRO_PEBBLE_COUNT = 54;
+const MAX_PEBBLE_COUNT = 100;
 
 const _dummy = new THREE.Object3D();
 const _daySample = createSampledDayNight();
@@ -94,8 +93,10 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
   const pendantMatBRef = useRef<THREE.MeshStandardMaterial>(null);
   const snailARef = useRef<THREE.Group>(null);
   const snailBRef = useRef<THREE.Group>(null);
+  const airStoneRef = useRef<THREE.Group>(null);
   const burstTimerRef = useRef(0);
   const prevCleanTickRef = useRef(cleanBurstTick);
+  const lastTerrainTickRef = useRef(-1);
 
   useEffect(() => {
     if (cleanBurstTick !== prevCleanTickRef.current) {
@@ -104,11 +105,24 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
     }
   }, [cleanBurstTick]);
 
-  // 1. Sculpted undulating substrate mesh matching groundHeightAt(x, z)
-  const { substrateGeo, causticsGeo } = useMemo(() => {
-    const segX = lowQuality ? 24 : 40;
-    const segZ = lowQuality ? 14 : 24;
-    const plane = new THREE.PlaneGeometry(TANK_WIDTH - 0.08, TANK_DEPTH - 0.08, segX, segZ);
+  const sizeDef = TANK_SIZE_MAP[customization.tankSize] ?? TANK_SIZE_MAP.standard;
+  const tankWidth = sizeDef.width;
+  const tankDepth = sizeDef.depth;
+  const halfW = tankWidth / 2;
+  const halfD = tankDepth / 2;
+  const terrainPreset = customization.terrainPreset ?? 'gentle_slope';
+  const pebbleStyleId = customization.pebbleStyle ?? 'mixed_river';
+  const pebbleDef = PEBBLE_STYLE_MAP[pebbleStyleId] ?? PEBBLE_STYLE_MAP.mixed_river;
+
+  // Ensure live module bounds match rendered geometry
+  setLiveTankDimensions(tankWidth, tankDepth);
+  setLiveTerrainPreset(terrainPreset);
+
+  // 1. Sculpted undulating substrate mesh + watertight 4-sided cross-section skirt
+  const segX = lowQuality ? 26 : 44;
+  const segZ = lowQuality ? 16 : 26;
+  const { substrateGeo, causticsGeo, skirtGeo } = useMemo(() => {
+    const plane = new THREE.PlaneGeometry(tankWidth - 0.08, tankDepth - 0.08, segX, segZ);
     plane.rotateX(-Math.PI / 2);
     const pos = plane.attributes.position;
     for (let i = 0; i < pos.count; i++) {
@@ -125,43 +139,152 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
     }
     caustics.computeVertexNormals();
 
-    return { substrateGeo: plane, causticsGeo: caustics };
-  }, [lowQuality]);
+    // Build watertight vertical sand skirt along front, back, left, and right edges
+    const edgeVertCount = 2 * (segX + 1) + 2 * (segZ + 1);
+    const skirtPositions = new Float32Array(edgeVertCount * 2 * 3);
+    const skirtUvs = new Float32Array(edgeVertCount * 2 * 2);
+    const skirtIndices: number[] = [];
 
-  // Scattered tiny river pebbles across the substrate
-  const pebbleGeo = useMemo(() => new THREE.DodecahedronGeometry(0.055, 1), []);
+    const writeSkirtStrip = (
+      startOffset: number,
+      count: number,
+      getXZ: (i: number) => [number, number],
+      uScale: number,
+      flip: boolean
+    ) => {
+      for (let i = 0; i < count; i++) {
+        const [x, z] = getXZ(i);
+        const topY = groundHeightAt(x, z);
+        const botY = TANK_FLOOR_Y + 0.01;
+        const vTop = startOffset + i * 2;
+        const vBot = vTop + 1;
+        skirtPositions[vTop * 3] = x;
+        skirtPositions[vTop * 3 + 1] = topY;
+        skirtPositions[vTop * 3 + 2] = z;
+        skirtPositions[vBot * 3] = x;
+        skirtPositions[vBot * 3 + 1] = botY;
+        skirtPositions[vBot * 3 + 2] = z;
+
+        const u = (i / Math.max(1, count - 1)) * uScale;
+        skirtUvs[vTop * 2] = u;
+        skirtUvs[vTop * 2 + 1] = (topY - botY) * 0.9;
+        skirtUvs[vBot * 2] = u;
+        skirtUvs[vBot * 2 + 1] = 0;
+
+        if (i < count - 1) {
+          const a = vTop;
+          const b = vBot;
+          const c = vTop + 2;
+          const d = vTop + 3;
+          if (flip) {
+            skirtIndices.push(a, c, b, b, c, d);
+          } else {
+            skirtIndices.push(a, b, c, b, d, c);
+          }
+        }
+      }
+      return startOffset + count * 2;
+    };
+
+    const innerHalfW = (tankWidth - 0.08) / 2;
+    const innerHalfD = (tankDepth - 0.08) / 2;
+    let cursor = 0;
+    // Front edge (+Z)
+    cursor = writeSkirtStrip(
+      cursor,
+      segX + 1,
+      (i) => [-innerHalfW + (i / segX) * (tankWidth - 0.08), innerHalfD],
+      2.0,
+      false
+    );
+    // Back edge (-Z)
+    cursor = writeSkirtStrip(
+      cursor,
+      segX + 1,
+      (i) => [-innerHalfW + (i / segX) * (tankWidth - 0.08), -innerHalfD],
+      2.0,
+      true
+    );
+    // Left edge (-X)
+    cursor = writeSkirtStrip(
+      cursor,
+      segZ + 1,
+      (i) => [-innerHalfW, -innerHalfD + (i / segZ) * (tankDepth - 0.08)],
+      1.0,
+      false
+    );
+    // Right edge (+X)
+    writeSkirtStrip(
+      cursor,
+      segZ + 1,
+      (i) => [innerHalfW, -innerHalfD + (i / segZ) * (tankDepth - 0.08)],
+      1.0,
+      true
+    );
+
+    const skirt = new THREE.BufferGeometry();
+    skirt.setAttribute('position', new THREE.BufferAttribute(skirtPositions, 3));
+    skirt.setAttribute('uv', new THREE.BufferAttribute(skirtUvs, 2));
+    skirt.setIndex(skirtIndices);
+    skirt.computeVertexNormals();
+
+    return { substrateGeo: plane, causticsGeo: caustics, skirtGeo: skirt };
+  }, [segX, segZ, tankWidth, tankDepth, terrainPreset]);
+
+  // Scattered customizable stones & pebbles across the sculpted terrain
+  const pebbleGeo = useMemo(() => new THREE.DodecahedronGeometry(0.058, 1), []);
   useEffect(() => {
-    if (!pebblesRef.current) return;
-    const palette = ['#b5a182', '#7e7d74', '#9c866a', '#6d736e', '#c9b698'];
+    const mesh = pebblesRef.current;
+    if (!mesh) return;
+    if (pebbleDef.count === 0 || pebbleDef.colors.length === 0) {
+      mesh.count = 0;
+      mesh.visible = false;
+      return;
+    }
+    mesh.visible = true;
+    const count = Math.min(MAX_PEBBLE_COUNT, pebbleDef.count);
+    mesh.count = count;
     const c = new THREE.Color();
-    for (let i = 0; i < MICRO_PEBBLE_COUNT; i++) {
+    for (let i = 0; i < count; i++) {
       const seed = (i * 9301 + 49297) % 233280;
       const r1 = seed / 233280;
       const r2 = ((seed * 7 + 13) % 233280) / 233280;
       const r3 = ((seed * 19 + 71) % 233280) / 233280;
-      const x = (r1 - 0.5) * (TANK_WIDTH - 0.9);
-      const z = (r2 - 0.5) * (TANK_DEPTH - 0.8);
-      const y = groundHeightAt(x, z) + 0.01;
+      const x = (r1 - 0.5) * (tankWidth - 0.85);
+      const z = (r2 - 0.5) * (tankDepth - 0.78);
+      const y = groundHeightAt(x, z, terrainPreset) + 0.012;
+      const sMult = pebbleDef.scale;
       _dummy.position.set(x, y, z);
       _dummy.rotation.set(r3 * 2, r1 * 6, r2 * 2);
-      _dummy.scale.set(0.8 + r3 * 1.1, 0.38 + r1 * 0.32, 0.7 + r2 * 0.9);
+      _dummy.scale.set(
+        (0.8 + r3 * 1.15) * sMult,
+        (0.38 + r1 * 0.34) * sMult,
+        (0.72 + r2 * 0.92) * sMult
+      );
       _dummy.updateMatrix();
-      pebblesRef.current.setMatrixAt(i, _dummy.matrix);
-      c.set(palette[i % palette.length]);
-      pebblesRef.current.setColorAt(i, c);
+      mesh.setMatrixAt(i, _dummy.matrix);
+      c.set(pebbleDef.colors[i % pebbleDef.colors.length]);
+      mesh.setColorAt(i, c);
     }
-    pebblesRef.current.instanceMatrix.needsUpdate = true;
-    if (pebblesRef.current.instanceColor) pebblesRef.current.instanceColor.needsUpdate = true;
-    pebblesRef.current.computeBoundingSphere();
-  }, [substrateId]);
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    lastTerrainTickRef.current = getLiveTerrainTick();
+  }, [substrateId, tankWidth, tankDepth, terrainPreset, pebbleDef]);
 
   useEffect(() => {
     return () => {
       substrateGeo.dispose();
       causticsGeo.dispose();
+      skirtGeo.dispose();
+    };
+  }, [substrateGeo, causticsGeo, skirtGeo]);
+
+  useEffect(() => {
+    return () => {
       pebbleGeo.dispose();
     };
-  }, [substrateGeo, causticsGeo, pebbleGeo]);
+  }, [pebbleGeo]);
 
   // 2. Animated underwater caustics GLSL shader
   const causticsMaterial = useMemo(() => {
@@ -241,10 +364,10 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
   }, []);
 
   const waterSurfaceGeo = useMemo(() => {
-    const g = new THREE.PlaneGeometry(TANK_WIDTH - 0.08, TANK_DEPTH - 0.08, 24, 12);
+    const g = new THREE.PlaneGeometry(tankWidth - 0.08, tankDepth - 0.08, 26, 12);
     g.rotateX(-Math.PI / 2);
     return g;
-  }, []);
+  }, [tankWidth, tankDepth]);
 
   const shaftMaterial = useMemo(() => {
     return new THREE.ShaderMaterial({
@@ -302,9 +425,9 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
     const arr = new Float32Array(MOTE_COUNT * 3);
     const base = new Float32Array(MOTE_COUNT * 3);
     for (let i = 0; i < MOTE_COUNT; i++) {
-      const x = (Math.random() - 0.5) * (TANK_WIDTH - 0.5);
+      const x = (Math.random() - 0.5) * (tankWidth - 0.5);
       const y = -1.2 + Math.random() * 2.8;
-      const z = (Math.random() - 0.5) * (TANK_DEPTH - 0.5);
+      const z = (Math.random() - 0.5) * (tankDepth - 0.5);
       arr[i * 3] = base[i * 3] = x;
       arr[i * 3 + 1] = base[i * 3 + 1] = y;
       arr[i * 3 + 2] = base[i * 3 + 2] = z;
@@ -312,26 +435,31 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
     return { motesGeo: geo, moteBase: base };
-  }, []);
+  }, [tankWidth, tankDepth]);
 
   const tankEdgesGeo = useMemo(() => {
-    const box = new THREE.BoxGeometry(TANK_WIDTH, TANK_HEIGHT, TANK_DEPTH);
+    const box = new THREE.BoxGeometry(tankWidth, TANK_HEIGHT, tankDepth);
     const edges = new THREE.EdgesGeometry(box);
     box.dispose();
     return edges;
-  }, []);
+  }, [tankWidth, tankDepth]);
 
   useEffect(() => {
     return () => {
       causticsMaterial.dispose();
       backdropMaterial.dispose();
-      waterSurfaceGeo.dispose();
       shaftMaterial.dispose();
       lilyPipeGeo.dispose();
+    };
+  }, [causticsMaterial, backdropMaterial, shaftMaterial, lilyPipeGeo]);
+
+  useEffect(() => {
+    return () => {
+      waterSurfaceGeo.dispose();
       motesGeo.dispose();
       tankEdgesGeo.dispose();
     };
-  }, [causticsMaterial, backdropMaterial, waterSurfaceGeo, shaftMaterial, lilyPipeGeo, motesGeo, tankEdgesGeo]);
+  }, [waterSurfaceGeo, motesGeo, tankEdgesGeo]);
 
   const subDef = SUBSTRATE_MAP[substrateId];
   const subTex = useMemo(() => getSubstrateTexture(substrateId), [substrateId]);
@@ -347,6 +475,67 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
 
     if (burstTimerRef.current > 0) {
       burstTimerRef.current = Math.max(0, burstTimerRef.current - dt);
+    }
+
+    // Live 60fps in-place terrain deformation during free-roam sculpting
+    const currentTerrainTick = getLiveTerrainTick();
+    if (currentTerrainTick !== lastTerrainTickRef.current) {
+      lastTerrainTickRef.current = currentTerrainTick;
+      const sPos = substrateGeo.attributes.position as THREE.BufferAttribute;
+      const cPos = causticsGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < sPos.count; i++) {
+        const y = groundHeightAt(sPos.getX(i), sPos.getZ(i));
+        sPos.setY(i, y);
+        cPos.setY(i, y + 0.022);
+      }
+      sPos.needsUpdate = true;
+      cPos.needsUpdate = true;
+      substrateGeo.computeVertexNormals();
+      causticsGeo.computeVertexNormals();
+
+      // Keep the 4 vertical cross-section sand walls stitched flush to the sculpted top
+      const kPos = skirtGeo.attributes.position as THREE.BufferAttribute;
+      const kUv = skirtGeo.attributes.uv as THREE.BufferAttribute;
+      const botY = TANK_FLOOR_Y + 0.01;
+      for (let i = 0; i < kPos.count; i += 2) {
+        const y = groundHeightAt(kPos.getX(i), kPos.getZ(i));
+        kPos.setY(i, y);
+        kUv.setY(i, (y - botY) * 0.9);
+      }
+      kPos.needsUpdate = true;
+      kUv.needsUpdate = true;
+      skirtGeo.computeVertexNormals();
+
+      const mesh = pebblesRef.current;
+      if (mesh && pebbleDef.count > 0 && pebbleDef.colors.length > 0) {
+        const count = Math.min(MAX_PEBBLE_COUNT, pebbleDef.count);
+        const sMult = pebbleDef.scale;
+        for (let i = 0; i < count; i++) {
+          const seed = (i * 9301 + 49297) % 233280;
+          const r1 = seed / 233280;
+          const r2 = ((seed * 7 + 13) % 233280) / 233280;
+          const r3 = ((seed * 19 + 71) % 233280) / 233280;
+          const x = (r1 - 0.5) * (tankWidth - 0.85);
+          const z = (r2 - 0.5) * (tankDepth - 0.78);
+          const y = groundHeightAt(x, z) + 0.012;
+          _dummy.position.set(x, y, z);
+          _dummy.rotation.set(r3 * 2, r1 * 6, r2 * 2);
+          _dummy.scale.set(
+            (0.8 + r3 * 1.15) * sMult,
+            (0.38 + r1 * 0.34) * sMult,
+            (0.72 + r2 * 0.92) * sMult
+          );
+          _dummy.updateMatrix();
+          mesh.setMatrixAt(i, _dummy.matrix);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.computeBoundingSphere();
+      }
+      if (airStoneRef.current) {
+        const ax = halfW - 1.35;
+        const az = -halfD + 0.95;
+        airStoneRef.current.position.y = groundHeightAt(ax, az) + 0.04;
+      }
     }
 
     // Sample continuous 24h day/night cycle without React re-renders
@@ -452,8 +641,8 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
 
     if (bubblesRef.current && showBubbles) {
       const burstBoost = burstTimerRef.current > 0 ? 2.1 : 1.0;
-      const baseOriginX = 2.85;
-      const baseOriginZ = -0.95;
+      const baseOriginX = halfW - 1.35;
+      const baseOriginZ = -halfD + 0.95;
       for (let i = 0; i < BUBBLE_COUNT; i++) {
         if (i >= activeBubbleCount) {
           _dummy.position.set(0, -50, 0);
@@ -466,9 +655,16 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
         const cycleLen = WATER_SURFACE_Y - -1.42;
         const progress = ((t * seed.speed * burstBoost + seed.phase) % cycleLen) / cycleLen;
         const by = -1.42 + progress * cycleLen;
-        const bx =
-          baseOriginX + seed.offsetX + Math.sin(t * seed.wobble + seed.phase) * 0.08 * (0.4 + progress);
-        const bz = baseOriginZ + seed.offsetZ + Math.cos(t * seed.wobble * 0.8 + seed.phase) * 0.06;
+        const bx = THREE.MathUtils.clamp(
+          baseOriginX + seed.offsetX + Math.sin(t * seed.wobble + seed.phase) * 0.08 * (0.4 + progress),
+          -halfW + 0.25,
+          halfW - 0.25
+        );
+        const bz = THREE.MathUtils.clamp(
+          baseOriginZ + seed.offsetZ + Math.cos(t * seed.wobble * 0.8 + seed.phase) * 0.06,
+          -halfD + 0.25,
+          halfD - 0.25
+        );
         const s = seed.radius * (0.75 + progress * 0.55) * (burstTimerRef.current > 0 ? 1.3 : 1);
         _dummy.position.set(bx, by, bz);
         _dummy.scale.setScalar(s);
@@ -522,8 +718,8 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
   return (
     <group name="tank_environment">
       {/* Aquatic Backglass Gradient Panel */}
-      <mesh position={[0, 0, -TANK_HALF_D - 0.03]}>
-        <planeGeometry args={[TANK_WIDTH - 0.04, TANK_HEIGHT - 0.04]} />
+      <mesh position={[0, 0, -halfD - 0.03]}>
+        <planeGeometry args={[tankWidth - 0.04, TANK_HEIGHT - 0.04]} />
         <primitive object={backdropMaterial} attach="material" />
       </mesh>
 
@@ -532,19 +728,30 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
         <meshStandardMaterial map={subTex} roughness={subDef.roughness} metalness={0.02} />
       </mesh>
 
-      {/* Scattered Micro-Pebbles for rich handcrafted texture */}
+      {/* Watertight vertical cross-section sand walls reaching flush to the glass floor */}
+      <mesh geometry={skirtGeo} receiveShadow>
+        <meshStandardMaterial
+          map={subTex}
+          color={subDef.grainColorB}
+          roughness={Math.min(1, subDef.roughness + 0.05)}
+          metalness={0.01}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+
+      {/* Scattered Customizable Stones & Pebbles */}
       <instancedMesh
         ref={pebblesRef}
-        args={[pebbleGeo, undefined, MICRO_PEBBLE_COUNT]}
+        args={[pebbleGeo, undefined, MAX_PEBBLE_COUNT]}
         receiveShadow
       >
-        <meshStandardMaterial color="#ffffff" roughness={0.72} />
+        <meshStandardMaterial color="#ffffff" roughness={0.68} />
       </instancedMesh>
 
-      {/* Solid substrate bed underneath */}
-      <mesh position={[0, TANK_FLOOR_Y + 0.32, 0]} receiveShadow>
-        <boxGeometry args={[TANK_WIDTH - 0.08, 0.62, TANK_DEPTH - 0.08]} />
-        <meshStandardMaterial color={subDef.grainColorB} roughness={0.95} />
+      {/* Sealed bottom sand floor cap */}
+      <mesh position={[0, TANK_FLOOR_Y + 0.015, 0]} receiveShadow>
+        <boxGeometry args={[tankWidth - 0.08, 0.03, tankDepth - 0.08]} />
+        <meshStandardMaterial color={subDef.grainColorB} roughness={0.96} />
       </mesh>
 
       {/* Animated Underwater Caustics */}
@@ -581,7 +788,7 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
       {/* Subtle Water Murkiness Overlay */}
       {murkOpacity > 0.005 && (
         <mesh position={[0, -0.15, 0]} renderOrder={4}>
-          <boxGeometry args={[TANK_WIDTH - 0.1, WATER_SURFACE_Y - TANK_FLOOR_Y - 0.1, TANK_DEPTH - 0.1]} />
+          <boxGeometry args={[tankWidth - 0.1, WATER_SURFACE_Y - TANK_FLOOR_Y - 0.1, tankDepth - 0.1]} />
           <meshBasicMaterial color="#6f8054" transparent opacity={murkOpacity} depthWrite={false} />
         </mesh>
       )}
@@ -589,16 +796,16 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
       {/* Subtle Green Algae Film on glass edges when algae builds up */}
       {algaeFilmOpacity > 0.006 && (
         <group renderOrder={7}>
-          <mesh position={[0, -0.05, TANK_HALF_D - 0.015]}>
-            <planeGeometry args={[TANK_WIDTH - 0.08, TANK_HEIGHT - 0.18]} />
+          <mesh position={[0, -0.05, halfD - 0.015]}>
+            <planeGeometry args={[tankWidth - 0.08, TANK_HEIGHT - 0.18]} />
             <meshBasicMaterial color="#6a8a52" transparent opacity={algaeFilmOpacity * 0.65} depthWrite={false} />
           </mesh>
-          <mesh position={[-TANK_HALF_W + 0.015, -0.05, 0]} rotation={[0, Math.PI / 2, 0]}>
-            <planeGeometry args={[TANK_DEPTH - 0.08, TANK_HEIGHT - 0.18]} />
+          <mesh position={[-halfW + 0.015, -0.05, 0]} rotation={[0, Math.PI / 2, 0]}>
+            <planeGeometry args={[tankDepth - 0.08, TANK_HEIGHT - 0.18]} />
             <meshBasicMaterial color="#5c7d44" transparent opacity={algaeFilmOpacity} depthWrite={false} />
           </mesh>
-          <mesh position={[TANK_HALF_W - 0.015, -0.05, 0]} rotation={[0, -Math.PI / 2, 0]}>
-            <planeGeometry args={[TANK_DEPTH - 0.08, TANK_HEIGHT - 0.18]} />
+          <mesh position={[halfW - 0.015, -0.05, 0]} rotation={[0, -Math.PI / 2, 0]}>
+            <planeGeometry args={[tankDepth - 0.08, TANK_HEIGHT - 0.18]} />
             <meshBasicMaterial color="#5c7d44" transparent opacity={algaeFilmOpacity} depthWrite={false} />
           </mesh>
         </group>
@@ -624,8 +831,15 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
         />
       </mesh>
 
-      {/* Air stone diffuser tucked neatly behind back-right boulder */}
-      <group position={[2.85, groundHeightAt(2.85, -0.95) + 0.04, -0.95]}>
+      {/* Air stone diffuser tucked neatly behind back-right corner */}
+      <group
+        ref={airStoneRef}
+        position={[
+          halfW - 1.35,
+          groundHeightAt(halfW - 1.35, -halfD + 0.95) + 0.04,
+          -halfD + 0.95,
+        ]}
+      >
         <mesh>
           <cylinderGeometry args={[0.14, 0.16, 0.09, 12]} />
           <meshStandardMaterial color={hasAerator ? '#3c5459' : '#586366'} roughness={0.85} />
@@ -640,7 +854,7 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
       </group>
 
       {/* Glass Lily-Pipe Filter Outflow (upper right edge) */}
-      <group position={[TANK_HALF_W - 0.12, TANK_TOP_Y - 0.02, -0.78]}>
+      <group position={[halfW - 0.12, TANK_TOP_Y - 0.02, -halfD + 1.12]}>
         <mesh geometry={lilyPipeGeo}>
           <meshPhysicalMaterial
             color={hasBioFilter ? '#d8f2ee' : '#e6f2f2'}
@@ -675,7 +889,7 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
       </group>
 
       {/* Hanging Glass Thermometer (front-left edge) reacting dynamically to temperature */}
-      <group position={[-TANK_HALF_W + 0.18, 0.85, TANK_HALF_D - 0.22]}>
+      <group position={[-halfW + 0.18, 0.85, halfD - 0.22]}>
         {/* Glass cylinder body */}
         <mesh>
           <cylinderGeometry args={[0.042, 0.042, 1.05, 10]} />
@@ -733,8 +947,8 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
 
       {/* Rimless Crystal Glass Tank Panels */}
       <group name="glass_panels" renderOrder={8}>
-        <mesh position={[-TANK_HALF_W, 0, 0]} rotation={[0, Math.PI / 2, 0]}>
-          <planeGeometry args={[TANK_DEPTH, TANK_HEIGHT]} />
+        <mesh position={[-halfW, 0, 0]} rotation={[0, Math.PI / 2, 0]}>
+          <planeGeometry args={[tankDepth, TANK_HEIGHT]} />
           <meshPhysicalMaterial
             color="#d8eeec"
             transparent
@@ -745,8 +959,8 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
             side={THREE.DoubleSide}
           />
         </mesh>
-        <mesh position={[TANK_HALF_W, 0, 0]} rotation={[0, -Math.PI / 2, 0]}>
-          <planeGeometry args={[TANK_DEPTH, TANK_HEIGHT]} />
+        <mesh position={[halfW, 0, 0]} rotation={[0, -Math.PI / 2, 0]}>
+          <planeGeometry args={[tankDepth, TANK_HEIGHT]} />
           <meshPhysicalMaterial
             color="#d8eeec"
             transparent
@@ -757,8 +971,8 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
             side={THREE.DoubleSide}
           />
         </mesh>
-        <mesh position={[0, 0, TANK_HALF_D]}>
-          <planeGeometry args={[TANK_WIDTH, TANK_HEIGHT]} />
+        <mesh position={[0, 0, halfD]}>
+          <planeGeometry args={[tankWidth, TANK_HEIGHT]} />
           <meshPhysicalMaterial
             color="#e6f5f4"
             transparent
@@ -779,33 +993,31 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
       {/* Optional Architectural Frame Trim (Obsidian / Brass / Walnut) */}
       {frameCfg && (
         <group name="tank_frame_trim" renderOrder={10}>
-          {/* Top & bottom front/back rails */}
           {[TANK_TOP_Y + 0.03, TANK_FLOOR_Y - 0.02].map((ry) => (
             <group key={ry} position={[0, ry, 0]}>
-              <mesh position={[0, 0, TANK_HALF_D + 0.02]}>
-                <boxGeometry args={[TANK_WIDTH + 0.12, 0.08, 0.06]} />
+              <mesh position={[0, 0, halfD + 0.02]}>
+                <boxGeometry args={[tankWidth + 0.12, 0.08, 0.06]} />
                 <meshStandardMaterial {...frameCfg} />
               </mesh>
-              <mesh position={[0, 0, -TANK_HALF_D - 0.02]}>
-                <boxGeometry args={[TANK_WIDTH + 0.12, 0.08, 0.06]} />
+              <mesh position={[0, 0, -halfD - 0.02]}>
+                <boxGeometry args={[tankWidth + 0.12, 0.08, 0.06]} />
                 <meshStandardMaterial {...frameCfg} />
               </mesh>
-              <mesh position={[-TANK_HALF_W - 0.02, 0, 0]}>
-                <boxGeometry args={[0.06, 0.08, TANK_DEPTH + 0.1]} />
+              <mesh position={[-halfW - 0.02, 0, 0]}>
+                <boxGeometry args={[0.06, 0.08, tankDepth + 0.1]} />
                 <meshStandardMaterial {...frameCfg} />
               </mesh>
-              <mesh position={[TANK_HALF_W + 0.02, 0, 0]}>
-                <boxGeometry args={[0.06, 0.08, TANK_DEPTH + 0.1]} />
+              <mesh position={[halfW + 0.02, 0, 0]}>
+                <boxGeometry args={[0.06, 0.08, tankDepth + 0.1]} />
                 <meshStandardMaterial {...frameCfg} />
               </mesh>
             </group>
           ))}
-          {/* Four slim vertical corner posts */}
           {[
-            [-TANK_HALF_W - 0.02, TANK_HALF_D + 0.02],
-            [TANK_HALF_W + 0.02, TANK_HALF_D + 0.02],
-            [-TANK_HALF_W - 0.02, -TANK_HALF_D - 0.02],
-            [TANK_HALF_W + 0.02, -TANK_HALF_D - 0.02],
+            [-halfW - 0.02, halfD + 0.02],
+            [halfW + 0.02, halfD + 0.02],
+            [-halfW - 0.02, -halfD - 0.02],
+            [halfW + 0.02, -halfD - 0.02],
           ].map(([cx, cz], idx) => (
             <mesh key={idx} position={[cx, 0, cz]}>
               <boxGeometry args={[0.065, TANK_HEIGHT + 0.1, 0.065]} />
@@ -816,19 +1028,19 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
       )}
 
       {/* Waterline meniscus accent strip */}
-      <mesh position={[0, WATER_SURFACE_Y, TANK_HALF_D + 0.005]} renderOrder={9}>
-        <planeGeometry args={[TANK_WIDTH, 0.032]} />
+      <mesh position={[0, WATER_SURFACE_Y, halfD + 0.005]} renderOrder={9}>
+        <planeGeometry args={[tankWidth, 0.032]} />
         <meshBasicMaterial color="#d8f2f2" transparent opacity={0.5} depthWrite={false} />
       </mesh>
 
       {/* Crafted Credenza Stand & Cozy Studio Props */}
       <group name="oak_stand" position={[0, TANK_FLOOR_Y, 0]}>
         <mesh position={[0, -0.025, 0]}>
-          <boxGeometry args={[TANK_WIDTH + 0.06, 0.05, TANK_DEPTH + 0.06]} />
+          <boxGeometry args={[tankWidth + 0.06, 0.05, tankDepth + 0.06]} />
           <meshStandardMaterial color="#2b302f" roughness={0.85} />
         </mesh>
         <mesh position={[0, -0.14, 0]} receiveShadow>
-          <boxGeometry args={[TANK_WIDTH + 0.56, 0.18, TANK_DEPTH + 0.42]} />
+          <boxGeometry args={[tankWidth + 0.56, 0.18, tankDepth + 0.42]} />
           <meshStandardMaterial
             map={standCfg.useWood ? woodTex : null}
             color={standCfg.top}
@@ -836,33 +1048,32 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
             metalness={0.04}
           />
         </mesh>
-        <mesh position={[0, -0.24, TANK_DEPTH / 2 + 0.18]}>
-          <boxGeometry args={[TANK_WIDTH + 0.52, 0.028, 0.03]} />
+        <mesh position={[0, -0.24, tankDepth / 2 + 0.18]}>
+          <boxGeometry args={[tankWidth + 0.52, 0.028, 0.03]} />
           <meshStandardMaterial color={standCfg.trim} metalness={0.78} roughness={0.28} />
         </mesh>
         {/* Cabinet body with dual doors & brass pulls */}
         <mesh position={[0, -1.62, 0]} receiveShadow>
-          <boxGeometry args={[TANK_WIDTH + 0.28, 2.76, TANK_DEPTH + 0.14]} />
+          <boxGeometry args={[tankWidth + 0.28, 2.76, tankDepth + 0.14]} />
           <meshStandardMaterial
             map={standCfg.useWood ? woodTex : null}
             color={standCfg.body}
             roughness={0.68}
           />
         </mesh>
-        <mesh position={[0, -1.62, TANK_DEPTH / 2 + 0.08]}>
+        <mesh position={[0, -1.62, tankDepth / 2 + 0.08]}>
           <boxGeometry args={[0.025, 2.65, 0.02]} />
           <meshStandardMaterial color={standCfg.seam} roughness={0.8} />
         </mesh>
-        {/* Subtle door pulls */}
         {[-0.22, 0.22].map((px) => (
-          <mesh key={px} position={[px, -1.25, TANK_DEPTH / 2 + 0.11]}>
+          <mesh key={px} position={[px, -1.25, tankDepth / 2 + 0.11]}>
             <cylinderGeometry args={[0.028, 0.028, 0.14, 8]} />
             <meshStandardMaterial color={standCfg.trim} metalness={0.82} roughness={0.26} />
           </mesh>
         ))}
 
         {/* Small cozy ceramic fish-food jar resting beside the tank */}
-        <group position={[TANK_WIDTH / 2 + 0.95, 0.02, -0.5]}>
+        <group position={[halfW + 0.95, 0.02, -0.5]}>
           <mesh position={[0, 0.28, 0]} castShadow>
             <cylinderGeometry args={[0.22, 0.24, 0.56, 16]} />
             <meshStandardMaterial color="#f0ebe1" roughness={0.45} />
@@ -911,7 +1122,7 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
         ) : (
           <group>
             <mesh castShadow>
-              <boxGeometry args={[TANK_WIDTH - (hasLamp ? 0.45 : 0.85), 0.1, 0.42]} />
+              <boxGeometry args={[tankWidth - (hasLamp ? 0.45 : 0.85), 0.1, 0.42]} />
               <meshStandardMaterial
                 color={
                   customization.lampStyle === 'planted_spectrum'
@@ -925,7 +1136,7 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
               />
             </mesh>
             <mesh position={[0, -0.052, 0]} rotation={[Math.PI / 2, 0, 0]}>
-              <planeGeometry args={[TANK_WIDTH - (hasLamp ? 0.65 : 1.05), 0.26]} />
+              <planeGeometry args={[tankWidth - (hasLamp ? 0.65 : 1.05), 0.26]} />
               <meshStandardMaterial
                 ref={lampStripMatRef}
                 color="#fff8e3"
@@ -934,7 +1145,7 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
                 roughness={0.2}
               />
             </mesh>
-            {[-3.15, 3.15].map((wx) => (
+            {[-halfW + 1.05, halfW - 1.05].map((wx) => (
               <mesh key={wx} position={[wx, 1.4, 0]}>
                 <cylinderGeometry args={[0.01, 0.01, 2.8, 6]} />
                 <meshStandardMaterial color="#7d8485" metalness={0.85} roughness={0.25} />
@@ -944,7 +1155,7 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
         )}
 
         {/* Discreet side heater tube mounted inside rear-left corner */}
-        <group position={[-3.82, -1.95, -1.48]}>
+        <group position={[-halfW + 0.38, -1.95, -halfD + 0.42]}>
           <mesh>
             <cylinderGeometry args={[0.06, 0.06, 1.75, 10]} />
             <meshStandardMaterial color="#2b3133" roughness={0.38} metalness={0.3} />

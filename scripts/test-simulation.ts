@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import {
+  CAT_TOYS,
   DECORATION_MAP,
   DECORATIONS,
+  PEBBLE_STYLES,
   ROOM_CATS,
   ROOM_PROPS,
   ROOM_THEMES,
   SOUNDSCAPES,
   SUBSTRATES,
+  TANK_SIZES,
+  TERRAIN_PRESETS,
 } from '../src/data/decorations';
 import { FISH_SPECIES, FISH_SPECIES_MAP, getCompatibilitySummary } from '../src/data/fish';
 import { FOOD_TYPES, GAME_GOALS, LIGHTING_MOODS, TANK_UPGRADES } from '../src/data/gameplay';
@@ -20,7 +24,18 @@ import {
   stepAquariumConditions,
 } from '../src/systems/AquariumSystem';
 import { validateAndImportSaveJson } from '../src/systems/SaveSystem';
-import { clampPlacementPosition } from '../src/utils/terrain';
+import {
+  applyTerrainBrush,
+  clampPlacementPosition,
+  getTerrainOffsets,
+  groundHeightAt,
+  MAX_SAND_Y,
+  MIN_SAND_Y,
+  resetTerrainOffsets,
+  setLiveTankDimensions,
+  setLiveTerrainPreset,
+  setTerrainOffsets,
+} from '../src/utils/terrain';
 import { formatTimeOfDay, getPhaseLabel, sampleDayNightInto, createSampledDayNight } from '../src/utils/dayNight';
 import type { FishInstance, TankConditions } from '../src/types/game';
 
@@ -85,12 +100,18 @@ test('All decorations, substrates, rooms, soundscapes, foods, upgrades, goals ex
   assert.equal(SUBSTRATES.length, 4);
   assert.equal(ROOM_THEMES.length, 5);
   assert.equal(ROOM_CATS.length, 5);
-  assert.equal(ROOM_PROPS.length, 3);
-  assert.equal(SOUNDSCAPES.length, 4);
+  assert.equal(ROOM_PROPS.length, 6);
+  assert.equal(CAT_TOYS.length, 4);
+  assert.equal(TANK_SIZES.length, 4);
+  assert.equal(TERRAIN_PRESETS.length, 6);
+  assert.equal(PEBBLE_STYLES.length, 6);
+  assert.equal(SOUNDSCAPES.length, 6);
   assert.equal(FOOD_TYPES.length, 3);
   assert.equal(TANK_UPGRADES.length, 3);
   assert.equal(GAME_GOALS.length, 15);
   assert.equal(LIGHTING_MOODS.length, 4);
+  assert.ok(FISH_SPECIES_MAP.discus.price > FISH_SPECIES_MAP.angelfish.price);
+  assert.ok(FISH_SPECIES_MAP.angelfish.price > FISH_SPECIES_MAP.neon_tetra.price);
   for (const d of DECORATIONS) {
     assert.ok(DECORATION_MAP[d.id], d.id);
     assert.ok(d.footprintRadius > 0, d.id);
@@ -177,10 +198,75 @@ test('Health alert detector flags critical tank states accurately', () => {
   assert.ok(alerts.some((a) => a.label.includes('Algae')));
 });
 
-test('Placement bounds clamp safely inside tank walls', () => {
-  const clamped = clampPlacementPosition(99, -99, 0.5);
-  assert.ok(Math.abs(clamped.x) < 5);
-  assert.ok(Math.abs(clamped.z) < 3);
+test('Placement bounds and terrain height adapt to tank size and terrain presets', () => {
+  setLiveTankDimensions(8.4, 3.8);
+  const clampedSmall = clampPlacementPosition(99, -99, 0.5);
+  assert.ok(Math.abs(clampedSmall.x) < 5);
+  assert.ok(Math.abs(clampedSmall.z) < 3);
+
+  setLiveTankDimensions(12.6, 4.4);
+  const clampedLarge = clampPlacementPosition(99, -99, 0.5);
+  assert.ok(clampedLarge.x > clampedSmall.x);
+
+  setLiveTerrainPreset('island_mound');
+  const centerIsland = groundHeightAt(0, 0);
+  setLiveTerrainPreset('valley_path');
+  const centerValley = groundHeightAt(0, 0);
+  assert.ok(centerIsland > centerValley, 'island mound center should be higher than valley path');
+
+  // Restore defaults
+  setLiveTankDimensions(8.4, 3.8);
+  setLiveTerrainPreset('gentle_slope');
+});
+
+test('Free-roam terrain sculpting raises, lowers, flattens, persists, and resets accurately', () => {
+  setLiveTankDimensions(8.4, 3.8);
+  setLiveTerrainPreset('flat_minimal');
+  resetTerrainOffsets();
+
+  const before = groundHeightAt(0, 0);
+  const didRaise = applyTerrainBrush(0, 0, 'raise', 1.2, 0.25);
+  assert.ok(didRaise, 'raise brush should modify terrain');
+  const afterRaise = groundHeightAt(0, 0);
+  assert.ok(afterRaise > before + 0.12, 'sand height should rise under raise brush');
+
+  const saved = getTerrainOffsets();
+  assert.ok(saved.length > 0, 'custom offsets should serialize');
+
+  resetTerrainOffsets();
+  assert.ok(Math.abs(groundHeightAt(0, 0) - before) < 0.001, 'reset should restore preset');
+
+  setTerrainOffsets(saved);
+  assert.ok(Math.abs(groundHeightAt(0, 0) - afterRaise) < 0.005, 'loading offsets should restore sculpt');
+
+  const didLower = applyTerrainBrush(0, 0, 'lower', 1.2, 0.45);
+  assert.ok(didLower, 'lower brush should dig below previous peak');
+  assert.ok(groundHeightAt(0, 0) < afterRaise - 0.15, 'lower brush should lower sand');
+
+  const didSmooth = applyTerrainBrush(0, 0, 'smooth', 1.5, 0.2);
+  assert.ok(typeof didSmooth === 'boolean');
+
+  const didFlatten = applyTerrainBrush(0, 0, 'flatten', 1.5, 0.2, -1.52);
+  assert.ok(typeof didFlatten === 'boolean');
+
+  // Verify strict min and max sculpting limits under extreme brush strokes
+  for (let i = 0; i < 30; i++) {
+    applyTerrainBrush(0, 0, 'raise', 1.8, 0.4);
+  }
+  assert.ok(
+    groundHeightAt(0, 0) <= MAX_SAND_Y + 0.001,
+    'raise brush must never exceed MAX_SAND_Y'
+  );
+  for (let i = 0; i < 40; i++) {
+    applyTerrainBrush(0, 0, 'lower', 1.8, 0.4);
+  }
+  assert.ok(
+    groundHeightAt(0, 0) >= MIN_SAND_Y - 0.001,
+    'lower brush must never drop below MIN_SAND_Y'
+  );
+
+  resetTerrainOffsets();
+  setLiveTerrainPreset('gentle_slope');
 });
 
 test('Day/night sampler covers 24h cleanly with no NaN', () => {

@@ -2,12 +2,11 @@ import { DECORATION_MAP } from '../data/decorations';
 import { FISH_SPECIES_MAP } from '../data/fish';
 import type { FishInstance, PlacedDecoration } from '../types/game';
 import {
+  getTankBounds,
   getZoneBoundsY,
   groundHeightAt,
   SWIM_MARGIN_X,
   SWIM_MARGIN_Z,
-  TANK_HALF_D,
-  TANK_HALF_W,
   WATER_SURFACE_Y,
 } from '../utils/terrain';
 import { feedingSystem } from './FeedingSystem';
@@ -60,8 +59,9 @@ export interface FishEatEvent {
  */
 export function createFishRuntime(fish: FishInstance): FishRuntimeState {
   const species = FISH_SPECIES_MAP[fish.speciesId];
-  const x = (Math.random() - 0.5) * (TANK_HALF_W * 1.3);
-  const z = (Math.random() - 0.5) * (TANK_HALF_D * 1.15);
+  const { halfW, halfD } = getTankBounds();
+  const x = (Math.random() - 0.5) * (halfW * 1.3);
+  const z = (Math.random() - 0.5) * (halfD * 1.15);
   const zone = getZoneBoundsY(species.preferredZone, x, z);
   const y = zone.minY + Math.random() * (zone.maxY - zone.minY);
   const yaw = Math.random() * Math.PI * 2;
@@ -80,9 +80,9 @@ export function createFishRuntime(fish: FishInstance): FishRuntimeState {
     pitch: 0,
     tailPhase: Math.random() * Math.PI * 2,
     finPhase: Math.random() * Math.PI * 2,
-    targetX: (Math.random() - 0.5) * (TANK_HALF_W * 1.4),
+    targetX: (Math.random() - 0.5) * (halfW * 1.4),
     targetY: y,
-    targetZ: (Math.random() - 0.5) * (TANK_HALF_D * 1.25),
+    targetZ: (Math.random() - 0.5) * (halfD * 1.25),
     wanderTimer: 2 + Math.random() * 4,
     restingTimer: 0,
     feedingTimer: 0,
@@ -103,8 +103,9 @@ export function stepFishBehaviors(
   const eatEvents: FishEatEvent[] = [];
   const foods = feedingSystem.particles;
 
-  const maxX = TANK_HALF_W - SWIM_MARGIN_X;
-  const maxZ = TANK_HALF_D - SWIM_MARGIN_Z;
+  const { halfW, halfD } = getTankBounds();
+  const maxX = halfW - SWIM_MARGIN_X;
+  const maxZ = halfD - SWIM_MARGIN_Z;
 
   for (let i = 0; i < runtimes.length; i++) {
     const f = runtimes[i];

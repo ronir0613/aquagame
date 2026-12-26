@@ -5,7 +5,7 @@ import { DECORATION_MAP } from '../../data/decorations';
 import { useGameStore } from '../../store/gameStore';
 import type { PlacedDecoration } from '../../types/game';
 import { createSampledDayNight, sampleDayNightInto } from '../../utils/dayNight';
-import { groundHeightAt } from '../../utils/terrain';
+import { getLiveTerrainTick, groundHeightAt } from '../../utils/terrain';
 import { buildDecoration } from './decorationGeometry';
 
 const _daySample = createSampledDayNight();
@@ -27,7 +27,15 @@ function SingleDecoration({
 }: SingleDecorationProps) {
   const build = useMemo(() => buildDecoration(dec.typeId), [dec.typeId]);
   const def = DECORATION_MAP[dec.typeId];
-  const baseY = groundHeightAt(dec.x, dec.z);
+  const terrainPreset = useGameStore((s) => s.customization.terrainPreset);
+  const tankSize = useGameStore((s) => s.customization.tankSize);
+  const terrainVersion = useGameStore((s) => s.terrainVersion);
+  const groupRef = useRef<THREE.Group>(null);
+  const lastTickRef = useRef(-1);
+  const baseY = useMemo(
+    () => groundHeightAt(dec.x, dec.z),
+    [dec.x, dec.z, terrainPreset, tankSize, terrainVersion]
+  );
 
   useEffect(() => {
     return () => {
@@ -38,6 +46,11 @@ function SingleDecoration({
 
   useFrame((state) => {
     const t = state.clock.elapsedTime;
+    const liveTick = getLiveTerrainTick();
+    if (groupRef.current && liveTick !== lastTickRef.current) {
+      lastTickRef.current = liveTick;
+      groupRef.current.position.y = groundHeightAt(dec.x, dec.z) - 0.03;
+    }
     if (def?.sways && build.swayTargets.length > 0) {
       const phase = dec.x * 0.9 + dec.z * 0.7;
       for (let i = 0; i < build.swayTargets.length; i++) {
@@ -71,6 +84,7 @@ function SingleDecoration({
 
   return (
     <group
+      ref={groupRef}
       position={[dec.x, baseY - 0.03, dec.z]}
       rotation={[0, dec.rotationY, 0]}
       scale={[dec.scale, dec.scale, dec.scale]}

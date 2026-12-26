@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { DECORATION_MAP, SUBSTRATE_MAP } from '../data/decorations';
+import { DECORATION_MAP, SUBSTRATE_MAP, TANK_SIZE_MAP } from '../data/decorations';
 import { FISH_SPECIES_MAP, getCompatibilitySummary } from '../data/fish';
 import { FOOD_TYPE_MAP, GAME_GOALS, LIGHTING_MOODS, TANK_UPGRADES } from '../data/gameplay';
 import {
@@ -46,10 +46,19 @@ import type {
   SoundscapeId,
   SubstrateId,
   TankConditions,
+  TerrainBrushMode,
   ToastMessage,
   UpgradeId,
 } from '../types/game';
-import { clampPlacementPosition } from '../utils/terrain';
+import {
+  clampPlacementPosition,
+  getTankBounds,
+  getTerrainOffsets,
+  resetTerrainOffsets,
+  setLiveTankDimensions,
+  setLiveTerrainPreset,
+  setTerrainOffsets,
+} from '../utils/terrain';
 import { haptics } from '../utils/haptics';
 
 let toastCounter = 1;
@@ -82,6 +91,10 @@ const DEFAULT_CUSTOMIZATION: CustomizationState = {
   roomTheme: 'sunlit_studio',
   roomCat: 'ginger',
   roomProps: 'cozy_desk',
+  tankSize: 'standard',
+  terrainPreset: 'gentle_slope',
+  pebbleStyle: 'mixed_river',
+  catToys: 'basic_yarn',
 };
 
 const DEFAULT_OWNED_STYLES = [
@@ -94,6 +107,10 @@ const DEFAULT_OWNED_STYLES = [
   'none',
   'cozy_desk',
   'minimal',
+  'standard',
+  'gentle_slope',
+  'mixed_river',
+  'basic_yarn',
 ];
 
 function makeFishInstance(speciesId: FishSpeciesId, ageSeconds = 180): FishInstance {
@@ -189,7 +206,7 @@ function createDefaultState(): PersistedGameState {
     },
     settings: {
       muted: true,
-      soundscape: 'aquarium',
+      soundscape: 'cozy_piano',
       lowQuality: false,
       showBubbles: true,
       lightingMood: 'daylight',
@@ -251,6 +268,7 @@ function hydrateInitialState(): {
       ...DEFAULT_CUSTOMIZATION,
       ...(loaded.customization ?? {}),
     },
+    customTerrain: Array.isArray(loaded.customTerrain) ? loaded.customTerrain : undefined,
     conditions: {
       ...fallback.conditions,
       ...loaded.conditions,
@@ -279,7 +297,10 @@ function hydrateInitialState(): {
     settings: {
       ...fallback.settings,
       ...loaded.settings,
-      soundscape: loaded.settings?.soundscape ?? 'aquarium',
+      soundscape:
+        ((loaded.settings?.soundscape as string) === 'rain_window'
+          ? 'lofi_rain'
+          : loaded.settings?.soundscape) ?? 'cozy_piano',
       lightingMood: loaded.settings?.lightingMood ?? 'daylight',
       autoDayNight:
         typeof loaded.settings?.autoDayNight === 'boolean'
@@ -319,6 +340,11 @@ function hydrateInitialState(): {
     }
     awaySummary = sim.summary;
   }
+
+  const sizeDef = TANK_SIZE_MAP[baseState.customization.tankSize] ?? TANK_SIZE_MAP.standard;
+  setLiveTankDimensions(sizeDef.width, sizeDef.depth);
+  setLiveTerrainPreset(baseState.customization.terrainPreset ?? 'gentle_slope');
+  setTerrainOffsets(baseState.customTerrain);
 
   return { state: baseState, awaySummary };
 }
@@ -402,6 +428,9 @@ export interface GameStoreState {
   placingRotation: number;
   movingDecorationId: string | null;
   selectedDecorationId: string | null;
+  terrainBrush: TerrainBrushMode;
+  terrainBrushSize: number;
+  terrainVersion: number;
   hudCollapsed: boolean;
   cleanBurstTick: number;
   petBurstSignal: { fishId: string; tick: number } | null;
@@ -412,6 +441,10 @@ export interface GameStoreState {
 
   // UI Actions
   setInteractionMode: (mode: InteractionMode) => void;
+  setTerrainBrush: (brush: TerrainBrushMode) => void;
+  setTerrainBrushSize: (size: number) => void;
+  commitCustomTerrain: () => void;
+  resetCustomTerrain: () => void;
   setActivePanel: (panel: ActivePanel) => void;
   setViewMenuOpen: (open: boolean) => void;
   selectFish: (id: string | null) => void;
@@ -427,6 +460,7 @@ export interface GameStoreState {
   togglePhotoMode: () => void;
   requestPhotoSnapshot: (scale?: 1 | 2 | 4) => void;
   petRoomCat: () => void;
+  playWithCatToy: () => void;
   toggleHudCollapsed: () => void;
   pushToast: (title: string, subtitle?: string, tone?: ToastMessage['tone']) => void;
   dismissToast: (id: number) => void;
@@ -498,6 +532,7 @@ function extractPersisted(state: GameStoreState): PersistedGameState {
     ownedUpgrades: state.ownedUpgrades,
     ownedStyles: state.ownedStyles,
     customization: state.customization,
+    customTerrain: getTerrainOffsets(),
     conditions: state.conditions,
     progress: state.progress,
     settings: state.settings,
@@ -540,6 +575,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   placingRotation: 0,
   movingDecorationId: null,
   selectedDecorationId: null,
+  terrainBrush: 'raise',
+  terrainBrushSize: 0.95,
+  terrainVersion: 0,
   hudCollapsed: false,
   cleanBurstTick: 0,
   petBurstSignal: null,
@@ -559,6 +597,30 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       placingDecorationType: mode === 'decorate' ? s.placingDecorationType : null,
       movingDecorationId: mode === 'decorate' ? s.movingDecorationId : null,
     }));
+  },
+
+  setTerrainBrush: (brush) => {
+    audioEngine.playClick();
+    set({ terrainBrush: brush });
+  },
+
+  setTerrainBrushSize: (size) => {
+    audioEngine.playClick();
+    set({ terrainBrushSize: size });
+  },
+
+  commitCustomTerrain: () => {
+    set((s) => ({ terrainVersion: s.terrainVersion + 1 }));
+    get().saveNow();
+  },
+
+  resetCustomTerrain: () => {
+    resetTerrainOffsets();
+    audioEngine.playWaterClean();
+    haptics.tap();
+    set((s) => ({ terrainVersion: s.terrainVersion + 1 }));
+    get().saveNow();
+    get().pushToast('Terrain reset', 'Restored smoothly to your active terrain preset.', 'info');
   },
 
   setActivePanel: (panel) => {
@@ -688,16 +750,31 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   petRoomCat: () => {
-    audioEngine.playPurr();
+    audioEngine.playCatVocalization();
     haptics.tap();
-    worldEffects.spawnBurst(-5.24, -0.68, 0.42, 'heart', 5);
+    const perchX = -(getTankBounds().halfW + 1.04);
+    worldEffects.spawnBurst(perchX, -0.68, 0.42, 'heart', 5);
     const s = get();
     const xpResult = applyXp(s.progress, 2);
     set({
       coins: s.coins + 3 + xpResult.coinBonus,
       progress: xpResult.next,
     });
-    s.pushToast('Purr...', '+3 cozy coins from your room cat.', 'success');
+    s.pushToast('Mrrp! Purr...', '+3 cozy coins from your room cat.', 'success');
+  },
+
+  playWithCatToy: () => {
+    audioEngine.playCatMeow();
+    haptics.tap();
+    const perchX = -(getTankBounds().halfW + 1.04);
+    worldEffects.spawnBurst(perchX, -0.52, 0.72, 'heart', 6);
+    const s = get();
+    const xpResult = applyXp(s.progress, 3);
+    set({
+      coins: s.coins + 4 + xpResult.coinBonus,
+      progress: xpResult.next,
+    });
+    s.pushToast('Meow! Playtime!', '+4 coins · +3 XP from your happy cat.', 'success');
   },
 
   toggleHudCollapsed: () => {
@@ -1534,17 +1611,54 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   selectOrBuyStyle: (category, styleId, price, name) => {
     const s = get();
     const alreadyOwned = s.ownedStyles.includes(styleId);
+    const applyLiveSideEffects = () => {
+      if (category === 'tankSize') {
+        const sizeDef = TANK_SIZE_MAP[styleId as keyof typeof TANK_SIZE_MAP];
+        if (sizeDef) {
+          setLiveTankDimensions(sizeDef.width, sizeDef.depth);
+          const reclamped = s.decorations.map((d) => {
+            const def = DECORATION_MAP[d.typeId];
+            const clamped = clampPlacementPosition(d.x, d.z, def?.footprintRadius ?? 0.45);
+            return { ...d, x: clamped.x, z: clamped.z };
+          });
+          return {
+            decorations: reclamped,
+            conditions: {
+              ...s.conditions,
+              capacity: Math.max(s.conditions.capacity, sizeDef.capacity),
+            },
+          };
+        }
+      }
+      if (category === 'terrainPreset') {
+        setLiveTerrainPreset(styleId as CustomizationState['terrainPreset']);
+        resetTerrainOffsets();
+        return { terrainVersion: s.terrainVersion + 1 };
+      }
+      return {};
+    };
+
     if (alreadyOwned) {
       if (s.customization[category] === styleId) return true;
       audioEngine.playClick();
+      const extra = applyLiveSideEffects();
       set({
+        ...extra,
         customization: { ...s.customization, [category]: styleId },
         progress: {
           ...s.progress,
           totalCustomizations: s.progress.totalCustomizations + 1,
         },
       });
-      s.pushToast('Tank restyled', name, 'info');
+      s.pushToast(
+        category === 'tankSize'
+          ? 'Tank size updated'
+          : category === 'terrainPreset'
+          ? 'Terrain sculpted'
+          : 'Tank restyled',
+        name,
+        'info'
+      );
       get().saveNow();
       return true;
     }
@@ -1553,6 +1667,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       return false;
     }
     audioEngine.playDiscovery();
+    const extra = applyLiveSideEffects();
     const xpResult = applyXp(
       {
         ...s.progress,
@@ -1561,6 +1676,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       16
     );
     set({
+      ...extra,
       coins: s.coins - price + xpResult.coinBonus,
       ownedStyles: [...s.ownedStyles, styleId],
       customization: { ...s.customization, [category]: styleId },
@@ -1658,9 +1774,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     worldEffects.clear();
     feedingSystem.clear();
     const fresh = createDefaultState();
+    const sizeDef = TANK_SIZE_MAP[fresh.customization.tankSize];
+    setLiveTankDimensions(sizeDef.width, sizeDef.depth);
+    setLiveTerrainPreset(fresh.customization.terrainPreset);
+    resetTerrainOffsets();
     audioEngine.playClick();
     set({
       ...fresh,
+      terrainVersion: get().terrainVersion + 1,
       interactionMode: 'inspect',
       activePanel: 'none',
       selectedFishId: null,

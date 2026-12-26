@@ -189,7 +189,7 @@ export const FISH_SPECIES: FishSpecies[] = [
     scientificName: 'Carassius auratus var.',
     description:
       'A velvety obsidian fancy goldfish with billowing silk tail lobes and endearing wide-set telescope eyes.',
-    price: 120,
+    price: 165,
     rarity: 'Uncommon',
     unlockLevel: 2,
     preferredZone: 'middle',
@@ -215,7 +215,7 @@ export const FISH_SPECIES: FishSpecies[] = [
     scientificName: 'Betta splendens',
     description:
       'A flowing centerpiece fish draped in billowing crimson-and-indigo silk fins. Moves with slow, regal curiosity around plants and caves.',
-    price: 145,
+    price: 215,
     rarity: 'Uncommon',
     unlockLevel: 2,
     preferredZone: 'top',
@@ -241,7 +241,7 @@ export const FISH_SPECIES: FishSpecies[] = [
     scientificName: 'Pangio kuhlii',
     description:
       'A charming ribbon-like nocturnal explorer ringed in warm cinnamon and charcoal saddles. Most playful around dusk and moonlight.',
-    price: 135,
+    price: 270,
     rarity: 'Rare',
     unlockLevel: 2,
     preferredZone: 'bottom',
@@ -267,7 +267,7 @@ export const FISH_SPECIES: FishSpecies[] = [
     scientificName: 'Trichogaster lalius',
     description:
       'Painted in alternating diagonal bands of lagoon turquoise and warm coral, with delicate trailing feelers that gently tap leaves and pebbles.',
-    price: 195,
+    price: 360,
     rarity: 'Rare',
     unlockLevel: 3,
     preferredZone: 'top',
@@ -293,7 +293,7 @@ export const FISH_SPECIES: FishSpecies[] = [
     scientificName: 'Mikrogeophagus ramirezi',
     description:
       'A radiant miniature cichlid glimmering in sky-cobalt scales with a proud crested dorsal fin and warm honey-gold forehead.',
-    price: 230,
+    price: 440,
     rarity: 'Rare',
     unlockLevel: 3,
     preferredZone: 'bottom',
@@ -319,7 +319,7 @@ export const FISH_SPECIES: FishSpecies[] = [
     scientificName: 'Pterophyllum scalare',
     description:
       'A stately freshwater icon with a tall silver-pearl disc silhouette, velvet charcoal tiger bars, and sweeping ribbon fins that glide effortlessly.',
-    price: 280,
+    price: 680,
     rarity: 'Prize',
     unlockLevel: 4,
     preferredZone: 'middle',
@@ -345,7 +345,7 @@ export const FISH_SPECIES: FishSpecies[] = [
     scientificName: 'Symphysodon aequifasciatus',
     description:
       'The serene monarch of freshwater tanks. A sculpted circular silhouette traced with luminous turquoise wave lines across sunset amber.',
-    price: 360,
+    price: 950,
     rarity: 'Prize',
     unlockLevel: 4,
     preferredZone: 'middle',

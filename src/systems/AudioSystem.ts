@@ -2,33 +2,51 @@ import type { SoundscapeId } from '../types/game';
 
 /**
  * Procedural Web Audio synthesizer for Fish Out.
- * Zero external audio files — generates 4 selectable soothing soundscapes
- * (aquarium bubbles, rain on window, gentle ocean waves, zen chimes) plus
- * food drop plops, nibble clicks, water cleaning whooshes, UI taps, and discovery chimes.
- * Begins muted until the player explicitly toggles audio on.
+ * Zero external audio files — features a warm stereo delay/reverb shimmer bus,
+ * 6 lush soothing soundscapes (Felt Piano, Rain & Rhodes, Harp & Stream,
+ * Ocean Waves, Bubble Glow, Zen Chimes), expressive synthesized cat vocalizations
+ * (formant-filtered meows, happy trills/chirps, and 26Hz AM-modulated purrs),
+ * plus crisp tactile aquarium SFX. Begins muted until toggled on.
  */
+
+// Lush C-major / F-lydian-inspired soothing chord progression (Hz)
+const PIANO_CHORDS: number[][] = [
+  [174.61, 220.0, 261.63, 329.63, 392.0], // Fmaj9
+  [164.81, 196.0, 246.94, 293.66, 392.0], // Em7
+  [146.83, 174.61, 220.0, 261.63, 329.63], // Dm9
+  [130.81, 196.0, 246.94, 261.63, 329.63], // Cmaj7
+];
+
+const HARP_SCALE = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99];
+const CHIME_SCALE = [392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
 
 class AquariumAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private reverbSend: GainNode | null = null;
   private ambientGain: GainNode | null = null;
   private ambientFilter: BiquadFilterNode | null = null;
   private lfoOsc: OscillatorNode | null = null;
   private lfoGain: GainNode | null = null;
   private muted = true;
-  private soundscape: SoundscapeId = 'aquarium';
+  private soundscape: SoundscapeId = 'cozy_piano';
   private initialized = false;
   private accentTimer: number | null = null;
+  private chordIndex = 0;
+  private catVoiceIdx = 0;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.45;
+      this.masterGain.gain.value = this.muted ? 0 : 0.48;
       this.masterGain.connect(this.ctx.destination);
+      this.setupWarmReverbBus();
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
@@ -40,18 +58,80 @@ class AquariumAudioEngine {
     return this.ctx;
   }
 
+  /** Soft ping-pong filtered delay network emulating a warm cozy room reverb. */
+  private setupWarmReverbBus(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const send = this.ctx.createGain();
+    send.gain.value = 0.42;
+
+    const delayL = this.ctx.createDelay(1.2);
+    delayL.delayTime.value = 0.34;
+    const delayR = this.ctx.createDelay(1.2);
+    delayR.delayTime.value = 0.51;
+
+    const filterL = this.ctx.createBiquadFilter();
+    filterL.type = 'lowpass';
+    filterL.frequency.value = 1800;
+    const filterR = this.ctx.createBiquadFilter();
+    filterR.type = 'lowpass';
+    filterR.frequency.value = 1550;
+
+    const fbL = this.ctx.createGain();
+    fbL.gain.value = 0.38;
+    const fbR = this.ctx.createGain();
+    fbR.gain.value = 0.36;
+
+    const wetGain = this.ctx.createGain();
+    wetGain.gain.value = 0.48;
+
+    send.connect(delayL);
+    send.connect(delayR);
+    delayL.connect(filterL);
+    delayR.connect(filterR);
+    filterL.connect(fbL);
+    filterR.connect(fbR);
+    fbL.connect(delayR);
+    fbR.connect(delayL);
+    filterL.connect(wetGain);
+    filterR.connect(wetGain);
+    wetGain.connect(this.masterGain);
+
+    this.reverbSend = send;
+  }
+
+  private connectMusical(node: AudioNode, sendLevel = 0.55): void {
+    if (!this.masterGain) return;
+    node.connect(this.masterGain);
+    if (this.reverbSend && this.ctx) {
+      const s = this.ctx.createGain();
+      s.gain.value = sendLevel;
+      node.connect(s);
+      s.connect(this.reverbSend);
+    }
+  }
+
+  private createPinkNoiseBuffer(seconds = 4): AudioBuffer | null {
+    if (!this.ctx) return null;
+    const size = Math.floor(this.ctx.sampleRate * seconds);
+    const buffer = this.ctx.createBuffer(1, size, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < size; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + white * 0.029;
+      b1 = 0.985 * b1 + white * 0.032;
+      b2 = 0.95 * b2 + white * 0.048;
+      data[i] = (b0 + b1 + b2 + white * 0.015) * 1.4;
+    }
+    return buffer;
+  }
+
   private startAmbience(): void {
     if (!this.ctx || !this.masterGain) return;
-    // Soft filtered pink-ish noise buffer reused across soundscapes
-    const bufferSize = this.ctx.sampleRate * 4;
-    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    let lastOut = 0;
-    for (let i = 0; i < bufferSize; i++) {
-      const white = Math.random() * 2 - 1;
-      lastOut = (lastOut + 0.025 * white) / 1.025;
-      data[i] = lastOut * 2.5;
-    }
+    const buffer = this.createPinkNoiseBuffer(5);
+    if (!buffer) return;
 
     const noise = this.ctx.createBufferSource();
     noise.buffer = buffer;
@@ -59,14 +139,14 @@ class AquariumAudioEngine {
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.value = 340;
-    filter.Q.value = 0.8;
+    filter.frequency.value = 320;
+    filter.Q.value = 0.7;
     this.ambientFilter = filter;
 
     const lfo = this.ctx.createOscillator();
     const lfoGain = this.ctx.createGain();
-    lfo.frequency.value = 0.14;
-    lfoGain.gain.value = 95;
+    lfo.frequency.value = 0.1;
+    lfoGain.gain.value = 85;
     lfo.connect(lfoGain);
     lfoGain.connect(filter.frequency);
     lfo.start();
@@ -74,7 +154,7 @@ class AquariumAudioEngine {
     this.lfoGain = lfoGain;
 
     this.ambientGain = this.ctx.createGain();
-    this.ambientGain.gain.value = 0.18;
+    this.ambientGain.gain.value = 0.12;
 
     noise.connect(filter);
     filter.connect(this.ambientGain);
@@ -82,66 +162,110 @@ class AquariumAudioEngine {
     noise.start();
 
     this.applySoundscapeParams();
-    this.scheduleAccent();
+    this.scheduleAccent(250);
   }
 
   private applySoundscapeParams(): void {
-    if (!this.ctx || !this.ambientFilter || !this.ambientGain || !this.lfoOsc || !this.lfoGain) return;
+    if (!this.ctx || !this.ambientFilter || !this.ambientGain || !this.lfoOsc || !this.lfoGain) {
+      return;
+    }
     const now = this.ctx.currentTime;
     switch (this.soundscape) {
-      case 'aquarium':
+      case 'cozy_piano':
         this.ambientFilter.type = 'lowpass';
-        this.ambientFilter.frequency.setTargetAtTime(340, now, 0.35);
-        this.ambientFilter.Q.setTargetAtTime(0.8, now, 0.35);
-        this.lfoOsc.frequency.setTargetAtTime(0.14, now, 0.35);
-        this.lfoGain.gain.setTargetAtTime(95, now, 0.35);
-        this.ambientGain.gain.setTargetAtTime(0.18, now, 0.35);
+        this.ambientFilter.frequency.setTargetAtTime(240, now, 0.45);
+        this.ambientFilter.Q.setTargetAtTime(0.6, now, 0.45);
+        this.lfoOsc.frequency.setTargetAtTime(0.08, now, 0.45);
+        this.lfoGain.gain.setTargetAtTime(45, now, 0.45);
+        this.ambientGain.gain.setTargetAtTime(0.08, now, 0.45);
         break;
-      case 'rain_window':
+      case 'lofi_rain':
         this.ambientFilter.type = 'bandpass';
-        this.ambientFilter.frequency.setTargetAtTime(920, now, 0.35);
-        this.ambientFilter.Q.setTargetAtTime(0.55, now, 0.35);
-        this.lfoOsc.frequency.setTargetAtTime(0.22, now, 0.35);
-        this.lfoGain.gain.setTargetAtTime(160, now, 0.35);
-        this.ambientGain.gain.setTargetAtTime(0.26, now, 0.35);
+        this.ambientFilter.frequency.setTargetAtTime(980, now, 0.4);
+        this.ambientFilter.Q.setTargetAtTime(0.48, now, 0.4);
+        this.lfoOsc.frequency.setTargetAtTime(0.18, now, 0.4);
+        this.lfoGain.gain.setTargetAtTime(140, now, 0.4);
+        this.ambientGain.gain.setTargetAtTime(0.2, now, 0.4);
+        break;
+      case 'zen_harp':
+        this.ambientFilter.type = 'lowpass';
+        this.ambientFilter.frequency.setTargetAtTime(380, now, 0.45);
+        this.ambientFilter.Q.setTargetAtTime(0.65, now, 0.45);
+        this.lfoOsc.frequency.setTargetAtTime(0.12, now, 0.45);
+        this.lfoGain.gain.setTargetAtTime(90, now, 0.45);
+        this.ambientGain.gain.setTargetAtTime(0.12, now, 0.45);
         break;
       case 'ocean_waves':
         this.ambientFilter.type = 'lowpass';
-        this.ambientFilter.frequency.setTargetAtTime(480, now, 0.45);
-        this.ambientFilter.Q.setTargetAtTime(0.7, now, 0.45);
-        this.lfoOsc.frequency.setTargetAtTime(0.085, now, 0.45);
-        this.lfoGain.gain.setTargetAtTime(320, now, 0.45);
-        this.ambientGain.gain.setTargetAtTime(0.28, now, 0.45);
+        this.ambientFilter.frequency.setTargetAtTime(520, now, 0.5);
+        this.ambientFilter.Q.setTargetAtTime(0.7, now, 0.5);
+        this.lfoOsc.frequency.setTargetAtTime(0.075, now, 0.5);
+        this.lfoGain.gain.setTargetAtTime(350, now, 0.5);
+        this.ambientGain.gain.setTargetAtTime(0.26, now, 0.5);
+        break;
+      case 'aquarium':
+        this.ambientFilter.type = 'lowpass';
+        this.ambientFilter.frequency.setTargetAtTime(340, now, 0.4);
+        this.ambientFilter.Q.setTargetAtTime(0.8, now, 0.4);
+        this.lfoOsc.frequency.setTargetAtTime(0.14, now, 0.4);
+        this.lfoGain.gain.setTargetAtTime(95, now, 0.4);
+        this.ambientGain.gain.setTargetAtTime(0.18, now, 0.4);
         break;
       case 'wind_chimes':
         this.ambientFilter.type = 'lowpass';
-        this.ambientFilter.frequency.setTargetAtTime(280, now, 0.4);
-        this.ambientFilter.Q.setTargetAtTime(0.6, now, 0.4);
-        this.lfoOsc.frequency.setTargetAtTime(0.1, now, 0.4);
-        this.lfoGain.gain.setTargetAtTime(70, now, 0.4);
-        this.ambientGain.gain.setTargetAtTime(0.11, now, 0.4);
+        this.ambientFilter.frequency.setTargetAtTime(260, now, 0.45);
+        this.ambientFilter.Q.setTargetAtTime(0.6, now, 0.45);
+        this.lfoOsc.frequency.setTargetAtTime(0.09, now, 0.45);
+        this.lfoGain.gain.setTargetAtTime(60, now, 0.45);
+        this.ambientGain.gain.setTargetAtTime(0.09, now, 0.45);
         break;
     }
   }
 
-  private scheduleAccent(): void {
+  private scheduleAccent(customDelayMs?: number): void {
     if (this.accentTimer !== null) {
       window.clearTimeout(this.accentTimer);
     }
     const delay =
-      this.soundscape === 'rain_window'
-        ? 450 + Math.random() * 900
+      customDelayMs ??
+      (this.soundscape === 'cozy_piano'
+        ? 4400 + Math.random() * 900
+        : this.soundscape === 'lofi_rain'
+        ? 3900 + Math.random() * 1100
+        : this.soundscape === 'zen_harp'
+        ? 1100 + Math.random() * 1200
         : this.soundscape === 'wind_chimes'
-        ? 2400 + Math.random() * 3400
+        ? 3200 + Math.random() * 2600
         : this.soundscape === 'ocean_waves'
-        ? 3800 + Math.random() * 2800
-        : 1500 + Math.random() * 2600;
+        ? 4800 + Math.random() * 2400
+        : 1500 + Math.random() * 2400);
 
     this.accentTimer = window.setTimeout(() => {
       if (!this.muted && this.ctx && this.ctx.state === 'running') {
-        if (this.soundscape === 'aquarium') this.playBubble();
-        else if (this.soundscape === 'rain_window') this.playRainDrop();
-        else if (this.soundscape === 'wind_chimes') this.playChimeNote();
+        switch (this.soundscape) {
+          case 'cozy_piano':
+            this.playFeltChord(false);
+            break;
+          case 'lofi_rain':
+            this.playFeltChord(true);
+            this.playRainDrop();
+            window.setTimeout(() => this.playRainDrop(), 650 + Math.random() * 600);
+            window.setTimeout(() => this.playRainDrop(), 1600 + Math.random() * 700);
+            break;
+          case 'zen_harp':
+            this.playHarpPhrase();
+            break;
+          case 'ocean_waves':
+            this.playWarmPadSwell();
+            break;
+          case 'aquarium':
+            this.playBubble();
+            break;
+          case 'wind_chimes':
+            this.playSingingBowl();
+            window.setTimeout(() => this.playChimeNote(), 1100 + Math.random() * 900);
+            break;
+        }
       }
       this.scheduleAccent();
     }, delay);
@@ -151,7 +275,7 @@ class AquariumAudioEngine {
     this.soundscape = id;
     if (this.initialized) {
       this.applySoundscapeParams();
-      this.scheduleAccent();
+      this.scheduleAccent(120);
     }
   }
 
@@ -164,7 +288,7 @@ class AquariumAudioEngine {
     if (!muted) {
       const ctx = this.ensureContext();
       if (ctx && this.masterGain) {
-        this.masterGain.gain.setTargetAtTime(0.45, ctx.currentTime, 0.08);
+        this.masterGain.gain.setTargetAtTime(0.48, ctx.currentTime, 0.08);
       }
     } else if (this.ctx && this.masterGain) {
       this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
@@ -173,6 +297,150 @@ class AquariumAudioEngine {
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  /** Warm felt-piano / mellow Rhodes chord with delicate top melody note. */
+  private playFeltChord(isRhodes: boolean): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.masterGain) return;
+    const chord = PIANO_CHORDS[this.chordIndex % PIANO_CHORDS.length];
+    this.chordIndex++;
+    const now = ctx.currentTime;
+
+    chord.forEach((freq, idx) => {
+      const t = now + idx * (isRhodes ? 0.045 : 0.085);
+      const osc = ctx.createOscillator();
+      const overtone = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+
+      osc.type = 'sine';
+      overtone.type = 'triangle';
+      const detune = (Math.random() - 0.5) * 4;
+      osc.frequency.setValueAtTime(freq, t);
+      osc.detune.value = detune;
+      overtone.frequency.setValueAtTime(isRhodes ? freq * 2 : freq * 1.003, t);
+      overtone.detune.value = -detune;
+
+      const overtoneGain = ctx.createGain();
+      overtoneGain.gain.value = isRhodes ? 0.09 : 0.14;
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(isRhodes ? 1200 : 980, t);
+      filter.frequency.exponentialRampToValueAtTime(420, t + 3.2);
+
+      const peak = idx === 0 ? 0.065 : 0.045;
+      gain.gain.setValueAtTime(0.0005, t);
+      gain.gain.linearRampToValueAtTime(peak, t + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0004, t + 4.4);
+
+      osc.connect(filter);
+      overtone.connect(overtoneGain);
+      overtoneGain.connect(filter);
+      filter.connect(gain);
+      this.connectMusical(gain, 0.72);
+
+      osc.start(t);
+      overtone.start(t);
+      osc.stop(t + 4.6);
+      overtone.stop(t + 4.6);
+    });
+
+    // Sparse delicate top melody sparkle
+    if (Math.random() > 0.25) {
+      const melFreq = chord[chord.length - 1] * (Math.random() > 0.5 ? 2 : 1.5);
+      const t = now + 1.35 + Math.random() * 0.6;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(melFreq, t);
+      g.gain.setValueAtTime(0.0005, t);
+      g.gain.linearRampToValueAtTime(0.028, t + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0004, t + 2.6);
+      osc.connect(g);
+      this.connectMusical(g, 0.85);
+      osc.start(t);
+      osc.stop(t + 2.8);
+    }
+  }
+
+  /** Delicate plucked pentatonic harp motif flowing through warm reverb. */
+  private playHarpPhrase(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    const noteCount = 1 + Math.floor(Math.random() * 3);
+    const startIdx = Math.floor(Math.random() * (HARP_SCALE.length - 2));
+    for (let i = 0; i < noteCount; i++) {
+      const idx = Math.min(HARP_SCALE.length - 1, startIdx + (Math.random() > 0.35 ? i : -i + 1));
+      const freq = HARP_SCALE[Math.max(0, idx)];
+      const t = now + i * (0.28 + Math.random() * 0.16);
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(2200, t);
+      filter.frequency.exponentialRampToValueAtTime(520, t + 2.0);
+      g.gain.setValueAtTime(0.0005, t);
+      g.gain.linearRampToValueAtTime(0.052, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0004, t + 2.4);
+      osc.connect(filter);
+      filter.connect(g);
+      this.connectMusical(g, 0.82);
+      osc.start(t);
+      osc.stop(t + 2.5);
+    }
+  }
+
+  /** Slow breathing harmonic pad swell layered behind ocean waves. */
+  private playWarmPadSwell(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.masterGain) return;
+    const chord = PIANO_CHORDS[this.chordIndex % PIANO_CHORDS.length].slice(0, 3);
+    this.chordIndex++;
+    const now = ctx.currentTime;
+    chord.forEach((freq) => {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(480, now);
+      g.gain.setValueAtTime(0.0005, now);
+      g.gain.linearRampToValueAtTime(0.032, now + 2.1);
+      g.gain.exponentialRampToValueAtTime(0.0004, now + 5.8);
+      osc.connect(filter);
+      filter.connect(g);
+      this.connectMusical(g, 0.78);
+      osc.start(now);
+      osc.stop(now + 6.0);
+    });
+  }
+
+  /** Resonant Tibetan singing bowl harmonic tone. */
+  private playSingingBowl(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    const roots = [196.0, 220.0, 261.63, 293.66];
+    const base = roots[Math.floor(Math.random() * roots.length)];
+    [1, 2.71, 4.92].forEach((ratio, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(base * ratio, now);
+      const amp = idx === 0 ? 0.05 : idx === 1 ? 0.018 : 0.008;
+      g.gain.setValueAtTime(0.0004, now);
+      g.gain.linearRampToValueAtTime(amp, now + 0.35);
+      g.gain.exponentialRampToValueAtTime(0.0003, now + 4.8 - idx * 0.8);
+      osc.connect(g);
+      this.connectMusical(g, 0.75);
+      osc.start(now);
+      osc.stop(now + 5.0);
+    });
   }
 
   private playRainDrop(): void {
@@ -186,10 +454,10 @@ class AquariumAudioEngine {
     osc.frequency.setValueAtTime(freq, now);
     osc.frequency.exponentialRampToValueAtTime(freq * 0.55, now + 0.055);
     gain.gain.setValueAtTime(0.0005, now);
-    gain.gain.linearRampToValueAtTime(0.022, now + 0.004);
+    gain.gain.linearRampToValueAtTime(0.018, now + 0.004);
     gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.065);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    this.connectMusical(gain, 0.35);
     osc.start(now);
     osc.stop(now + 0.075);
   }
@@ -197,21 +465,19 @@ class AquariumAudioEngine {
   private playChimeNote(): void {
     const ctx = this.ctx;
     if (!ctx || !this.masterGain) return;
-    // Peaceful C-major pentatonic frequencies
-    const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
-    const freq = scale[Math.floor(Math.random() * scale.length)];
+    const freq = CHIME_SCALE[Math.floor(Math.random() * CHIME_SCALE.length)];
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(freq, now);
     gain.gain.setValueAtTime(0.0005, now);
-    gain.gain.linearRampToValueAtTime(0.048, now + 0.025);
-    gain.gain.exponentialRampToValueAtTime(0.0004, now + 2.4);
+    gain.gain.linearRampToValueAtTime(0.04, now + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0004, now + 2.8);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    this.connectMusical(gain, 0.8);
     osc.start(now);
-    osc.stop(now + 2.5);
+    osc.stop(now + 3.0);
   }
 
   public playBubble(): void {
@@ -227,11 +493,11 @@ class AquariumAudioEngine {
     osc.frequency.exponentialRampToValueAtTime(startFreq * 1.85, now + 0.09);
 
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.06, now + 0.015);
+    gain.gain.linearRampToValueAtTime(0.055, now + 0.015);
     gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.11);
 
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    this.connectMusical(gain, 0.25);
     osc.start(now);
     osc.stop(now + 0.12);
   }
@@ -290,7 +556,7 @@ class AquariumAudioEngine {
     osc.frequency.exponentialRampToValueAtTime(380, now + 0.035);
 
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.06, now + 0.006);
+    gain.gain.linearRampToValueAtTime(0.055, now + 0.006);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
 
     osc.connect(gain);
@@ -312,10 +578,10 @@ class AquariumAudioEngine {
       const t = now + idx * 0.065;
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(0.08, t + 0.02);
+      gain.gain.linearRampToValueAtTime(0.075, t + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.35);
       osc.connect(gain);
-      gain.connect(this.masterGain!);
+      this.connectMusical(gain, 0.5);
       osc.start(t);
       osc.stop(t + 0.38);
     });
@@ -334,10 +600,10 @@ class AquariumAudioEngine {
       const t = now + idx * 0.095;
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(0.11, t + 0.025);
+      gain.gain.linearRampToValueAtTime(0.1, t + 0.025);
       gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.55);
       osc.connect(gain);
-      gain.connect(this.masterGain!);
+      this.connectMusical(gain, 0.6);
       osc.start(t);
       osc.stop(t + 0.6);
     });
@@ -356,7 +622,7 @@ class AquariumAudioEngine {
       const t = now + idx * 0.055;
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(0.075, t + 0.015);
+      gain.gain.linearRampToValueAtTime(0.07, t + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.22);
       osc.connect(gain);
       gain.connect(this.masterGain!);
@@ -378,10 +644,10 @@ class AquariumAudioEngine {
       const t = now + idx * 0.05;
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(0.09, t + 0.012);
+      gain.gain.linearRampToValueAtTime(0.085, t + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.34);
       osc.connect(gain);
-      gain.connect(this.masterGain!);
+      this.connectMusical(gain, 0.55);
       osc.start(t);
       osc.stop(t + 0.36);
     });
@@ -429,36 +695,173 @@ class AquariumAudioEngine {
     osc.stop(now + 0.2);
   }
 
-  public playPurr(): void {
+  /** Realistic expressive formant-filtered cat meow ("mee-ow!"). */
+  public playCatMeow(): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    const base = 540 + Math.random() * 110;
+
+    // Harmonic laryngeal source (sawtooth blended with soft triangle)
+    const osc = ctx.createOscillator();
+    const sub = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    sub.type = 'triangle';
+
+    // Characteristic rising-then-falling cat pitch contour
+    osc.frequency.setValueAtTime(base * 0.88, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.42, now + 0.14);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.18, now + 0.34);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.72, now + 0.56);
+
+    sub.frequency.setValueAtTime(base * 0.88, now);
+    sub.frequency.exponentialRampToValueAtTime(base * 1.42, now + 0.14);
+    sub.frequency.exponentialRampToValueAtTime(base * 1.18, now + 0.34);
+    sub.frequency.exponentialRampToValueAtTime(base * 0.72, now + 0.56);
+
+    // Moving dual vocal formant filters (ee -> aa -> ow)
+    const formant1 = ctx.createBiquadFilter();
+    formant1.type = 'bandpass';
+    formant1.Q.value = 3.2;
+    formant1.frequency.setValueAtTime(750, now);
+    formant1.frequency.exponentialRampToValueAtTime(1650, now + 0.15);
+    formant1.frequency.exponentialRampToValueAtTime(980, now + 0.38);
+    formant1.frequency.exponentialRampToValueAtTime(620, now + 0.56);
+
+    const formant2 = ctx.createBiquadFilter();
+    formant2.type = 'bandpass';
+    formant2.Q.value = 4.0;
+    formant2.frequency.setValueAtTime(2100, now);
+    formant2.frequency.exponentialRampToValueAtTime(2650, now + 0.15);
+    formant2.frequency.exponentialRampToValueAtTime(1450, now + 0.5);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0008, now);
+    env.gain.linearRampToValueAtTime(0.11, now + 0.06);
+    env.gain.setValueAtTime(0.095, now + 0.32);
+    env.gain.exponentialRampToValueAtTime(0.0006, now + 0.58);
+
+    const f2Gain = ctx.createGain();
+    f2Gain.gain.value = 0.45;
+
+    osc.connect(formant1);
+    sub.connect(formant1);
+    osc.connect(formant2);
+    formant1.connect(env);
+    formant2.connect(f2Gain);
+    f2Gain.connect(env);
+    this.connectMusical(env, 0.25);
+
+    osc.start(now);
+    sub.start(now);
+    osc.stop(now + 0.62);
+    sub.stop(now + 0.62);
+  }
+
+  /** Happy friendly cat trill / chirp ("mrrp!"). */
+  public playCatChirp(): void {
     if (this.muted) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
-    const lfo = ctx.createOscillator();
-    const lfoGain = ctx.createGain();
-    const gain = ctx.createGain();
+    const vib = ctx.createOscillator();
+    const vibGain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    const env = ctx.createGain();
 
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(62, now);
+    const start = 480 + Math.random() * 90;
+    osc.frequency.setValueAtTime(start, now);
+    osc.frequency.exponentialRampToValueAtTime(start * 1.95, now + 0.19);
+
+    // Classic rapid rolling "r" trill modulation
+    vib.type = 'sine';
+    vib.frequency.value = 32;
+    vibGain.gain.value = 55;
+    vib.connect(vibGain);
+    vibGain.connect(osc.frequency);
+
+    filter.type = 'bandpass';
+    filter.Q.value = 2.4;
+    filter.frequency.setValueAtTime(920, now);
+    filter.frequency.exponentialRampToValueAtTime(1950, now + 0.19);
+
+    env.gain.setValueAtTime(0.0008, now);
+    env.gain.linearRampToValueAtTime(0.12, now + 0.035);
+    env.gain.exponentialRampToValueAtTime(0.0008, now + 0.22);
+
+    osc.connect(filter);
+    filter.connect(env);
+    this.connectMusical(env, 0.22);
+
+    osc.start(now);
+    vib.start(now);
+    osc.stop(now + 0.24);
+    vib.stop(now + 0.24);
+  }
+
+  /** Deep cozy dual-layer cat purr (26Hz AM rumble + soft breathy nasal puff). */
+  public playPurr(): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(26, now);
+    osc2.type = 'triangle';
+    osc2.frequency.setValueAtTime(52, now);
+
     lfo.type = 'sine';
-    lfo.frequency.setValueAtTime(24, now);
-    lfoGain.gain.setValueAtTime(0.032, now);
+    lfo.frequency.setValueAtTime(25, now);
+    lfoGain.gain.setValueAtTime(0.055, now);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(190, now);
+    filter.Q.value = 2.0;
 
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.065, now + 0.08);
-    gain.gain.setValueAtTime(0.055, now + 0.42);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.72);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.12);
+    gain.gain.setValueAtTime(0.095, now + 0.72);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 1.15);
 
     lfo.connect(lfoGain);
     lfoGain.connect(gain.gain);
-    osc.connect(gain);
+    osc.connect(filter);
+    osc2.connect(filter);
+    filter.connect(gain);
     gain.connect(this.masterGain);
 
     osc.start(now);
+    osc2.start(now);
     lfo.start(now);
-    osc.stop(now + 0.75);
-    lfo.stop(now + 0.75);
+    osc.stop(now + 1.18);
+    osc2.stop(now + 1.18);
+    lfo.stop(now + 1.18);
+  }
+
+  /** Cycles naturally through expressive cat vocalizations when petting. */
+  public playCatVocalization(): void {
+    const idx = this.catVoiceIdx++ % 4;
+    if (idx === 0) {
+      this.playCatChirp();
+    } else if (idx === 1) {
+      this.playPurr();
+    } else if (idx === 2) {
+      this.playCatMeow();
+    } else {
+      this.playCatChirp();
+      window.setTimeout(() => this.playPurr(), 210);
+    }
   }
 
   public playShutter(): void {
