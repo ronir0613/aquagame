@@ -9,7 +9,24 @@ import {
   SWIM_MARGIN_Z,
   WATER_SURFACE_Y,
 } from '../utils/terrain';
+import {
+  getThermalMetabolismFactor,
+  sampleWaterCurrent,
+  type WaterCurrentVector,
+} from '../utils/waterPhysics';
 import { feedingSystem } from './FeedingSystem';
+
+export interface FishEnvParams {
+  oxygen?: number;
+  ammonia?: number;
+  nitrite?: number;
+  temperature?: number;
+  nightFactor?: number;
+  hasBioFilter?: boolean;
+  hasAerator?: boolean;
+}
+
+const _fishCurrent: WaterCurrentVector = { vx: 0, vy: 0, vz: 0 };
 
 export interface FishRuntimeState {
   id: string;
@@ -97,7 +114,8 @@ export function createFishRuntime(fish: FishInstance): FishRuntimeState {
 export function stepFishBehaviors(
   runtimes: FishRuntimeState[],
   decorations: PlacedDecoration[],
-  dtSeconds: number
+  dtSeconds: number,
+  env: FishEnvParams = {}
 ): FishEatEvent[] {
   const dt = Math.min(dtSeconds, 0.05);
   const eatEvents: FishEatEvent[] = [];
@@ -107,6 +125,16 @@ export function stepFishBehaviors(
   const maxX = halfW - SWIM_MARGIN_X;
   const maxZ = halfD - SWIM_MARGIN_Z;
 
+  const oxygen = env.oxygen ?? 92;
+  const ammonia = env.ammonia ?? 6;
+  const nitrite = env.nitrite ?? 0;
+  const q10 = getThermalMetabolismFactor(env.temperature ?? 24);
+  const nightFactor = env.nightFactor ?? 0;
+  const isHypoxic = oxygen < 44;
+  const toxinLevel = Math.max(ammonia, nitrite * 1.15);
+  const toxinLethargy = toxinLevel > 52 ? Math.max(0.62, 1 - (toxinLevel - 52) / 110) : 1.0;
+  const circadianFactor = 1 - Math.max(0, nightFactor - 0.35) * 0.42;
+
   for (let i = 0; i < runtimes.length; i++) {
     const f = runtimes[i];
     const species = FISH_SPECIES_MAP[f.speciesId];
@@ -115,12 +143,19 @@ export function stepFishBehaviors(
     let ax = 0;
     let ay = 0;
     let az = 0;
-    let desiredSpeed = species.baseSpeed * (0.72 + (f.happiness / 100) * 0.2);
+    let desiredSpeed =
+      species.baseSpeed *
+      (0.72 + (f.happiness / 100) * 0.2) *
+      (0.84 + (q10 - 1) * 0.38) *
+      toxinLethargy *
+      circadianFactor;
 
-    // Decay feeding excitement animation
+    // Decay feeding excitement animation; pump gills visibly faster when hypoxic
     if (f.feedingTimer > 0) {
       f.feedingTimer = Math.max(0, f.feedingTimer - dt);
       f.mouthOpen = Math.max(0, Math.sin(f.feedingTimer * 18) * 0.5 + 0.5) * Math.min(1, f.feedingTimer * 2);
+    } else if (isHypoxic && species.id !== 'corydoras' && species.id !== 'kuhli_loach') {
+      f.mouthOpen = Math.max(0, Math.sin(f.tailPhase * 1.9) * 0.5 + 0.5) * 0.72;
     } else {
       f.mouthOpen = 0;
     }
@@ -182,16 +217,24 @@ export function stepFishBehaviors(
       } else {
         f.wanderTimer -= dt;
         if (f.wanderTimer <= 0) {
-          const restChance =
+          const baseRest =
             species.id === 'corydoras' ? 0.3 : species.id === 'betta' ? 0.24 : 0.08;
-          if (Math.random() < restChance) {
-            f.restingTimer = 1.6 + Math.random() * 2.2;
+          const restChance = baseRest + nightFactor * 0.22;
+          if (!isHypoxic && Math.random() < restChance) {
+            f.restingTimer = (1.6 + Math.random() * 2.2) * (1 + nightFactor * 0.65);
             f.wanderTimer = 3 + Math.random() * 3;
           } else {
             f.targetX = (Math.random() - 0.5) * (maxX * 1.75);
             f.targetZ = (Math.random() - 0.5) * (maxZ * 1.7);
             const targetZone = getZoneBoundsY(species.preferredZone, f.targetX, f.targetZ);
-            f.targetY = targetZone.minY + Math.random() * (targetZone.maxY - targetZone.minY);
+            // At night fish drift slightly lower toward sheltered plants; in hypoxia they seek the surface
+            const rawY = targetZone.minY + Math.random() * (targetZone.maxY - targetZone.minY);
+            f.targetY =
+              isHypoxic && species.id !== 'corydoras' && species.id !== 'kuhli_loach'
+                ? WATER_SURFACE_Y - 0.32 - Math.random() * 0.22
+                : nightFactor > 0.65
+                ? targetZone.minY + (rawY - targetZone.minY) * 0.45
+                : rawY;
             f.wanderTimer = 3.2 + Math.random() * 4.5;
           }
         }
@@ -259,9 +302,14 @@ export function stepFishBehaviors(
       }
     }
 
-    // 4. Soft preferred vertical zone guidance
-    if (f.y < zone.minY) ay += (zone.minY - f.y) * 2.4;
-    if (f.y > zone.maxY) ay -= (f.y - zone.maxY) * 2.1;
+    // 4. Soft preferred vertical zone guidance + hypoxia surface gasping pull
+    if (isHypoxic && species.id !== 'corydoras' && species.id !== 'kuhli_loach') {
+      const gaspY = WATER_SURFACE_Y - 0.34;
+      if (f.y < gaspY) ay += (gaspY - f.y) * 1.55;
+    } else {
+      if (f.y < zone.minY) ay += (zone.minY - f.y) * 2.4;
+      if (f.y > zone.maxY) ay -= (f.y - zone.maxY) * 2.1;
+    }
 
     // 5. Gentle obstacle avoidance around solid decorations
     for (let k = 0; k < decorations.length; k++) {
@@ -297,6 +345,17 @@ export function stepFishBehaviors(
     if (f.y < floorY + 0.2) ay += 3.6;
     if (f.y > ceilY - 0.15) ay -= 3.2;
 
+    // 7. Gentle hydrodynamic drift from lily-pipe outflow & air-stone plume (subtle rheotaxis)
+    const current = sampleWaterCurrent(f.x, f.y, f.z, {
+      hasBioFilter: env.hasBioFilter,
+      hasAerator: env.hasAerator,
+      out: _fishCurrent,
+    });
+    const driftResistance = f.feedingTimer > 0 ? 0.12 : 0.34;
+    ax += current.vx * 0.42;
+    ay += current.vy * 0.35;
+    az += current.vz * 0.42;
+
     // Integrate velocity smoothly
     f.vx += ax * dt;
     f.vy += ay * dt;
@@ -309,9 +368,9 @@ export function stepFishBehaviors(
     f.vy = (f.vy / speed) * clampedSpeed;
     f.vz = (f.vz / speed) * clampedSpeed;
 
-    f.x = Math.max(-maxX, Math.min(maxX, f.x + f.vx * dt));
-    f.y = Math.max(floorY, Math.min(ceilY, f.y + f.vy * dt));
-    f.z = Math.max(-maxZ, Math.min(maxZ, f.z + f.vz * dt));
+    f.x = Math.max(-maxX, Math.min(maxX, f.x + (f.vx + current.vx * driftResistance) * dt));
+    f.y = Math.max(floorY, Math.min(ceilY, f.y + (f.vy + current.vy * driftResistance * 0.6) * dt));
+    f.z = Math.max(-maxZ, Math.min(maxZ, f.z + (f.vz + current.vz * driftResistance) * dt));
 
     // Smooth orientation (yaw & subtle pitch)
     const horizSpeed = Math.hypot(f.vx, f.vz);

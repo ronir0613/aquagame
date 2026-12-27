@@ -11,7 +11,10 @@ import {
   type FishRuntimeState,
 } from '../../systems/FishBehavior';
 import type { FishInstance } from '../../types/game';
+import { createSampledDayNight, sampleDayNightInto } from '../../utils/dayNight';
 import { buildFishRig, type FishRig } from './fishGeometry';
+
+const _fishDaySample = createSampledDayNight();
 
 interface FishSchoolProps {
   onFishSelect: (fishId: string) => void;
@@ -65,7 +68,16 @@ export function FishSchool({ onFishSelect }: FishSchoolProps) {
     const dt = Math.min(delta, 0.05) * speedMult;
     const runtimes = Array.from(runtimesRef.current.values());
 
-    const eatEvents = stepFishBehaviors(runtimes, state.decorations, dt);
+    sampleDayNightInto(state.settings.timeOfDay, _fishDaySample);
+    const eatEvents = stepFishBehaviors(runtimes, state.decorations, dt, {
+      oxygen: state.conditions.oxygen,
+      ammonia: state.conditions.ammonia,
+      nitrite: state.conditions.nitrite,
+      temperature: state.conditions.temperature,
+      nightFactor: _fishDaySample.nightFactor,
+      hasBioFilter: state.ownedUpgrades.includes('bio_filter'),
+      hasAerator: state.ownedUpgrades.includes('quiet_aerator'),
+    });
     if (eatEvents.length > 0) {
       for (const ev of eatEvents) {
         state.recordFishAteFood(ev.fishId, ev.foodType);

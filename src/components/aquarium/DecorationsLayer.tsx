@@ -6,9 +6,11 @@ import { useGameStore } from '../../store/gameStore';
 import type { PlacedDecoration } from '../../types/game';
 import { createSampledDayNight, sampleDayNightInto } from '../../utils/dayNight';
 import { getLiveTerrainTick, groundHeightAt } from '../../utils/terrain';
+import { sampleWaterCurrent, type WaterCurrentVector } from '../../utils/waterPhysics';
 import { buildDecoration } from './decorationGeometry';
 
 const _daySample = createSampledDayNight();
+const _plantCurrent: WaterCurrentVector = { vx: 0, vy: 0, vz: 0 };
 
 interface SingleDecorationProps {
   dec: PlacedDecoration;
@@ -52,10 +54,19 @@ function SingleDecoration({
       groupRef.current.position.y = groundHeightAt(dec.x, dec.z) - 0.03;
     }
     if (def?.sways && build.swayTargets.length > 0) {
+      const store = useGameStore.getState();
+      const flow = sampleWaterCurrent(dec.x, groundHeightAt(dec.x, dec.z) + def.height * 0.55, dec.z, {
+        hasBioFilter: store.ownedUpgrades.includes('bio_filter'),
+        hasAerator: store.ownedUpgrades.includes('quiet_aerator'),
+        out: _plantCurrent,
+      });
+      const flowMag = Math.min(1.8, Math.hypot(flow.vx, flow.vz) * 10);
+      const swayAmp = 0.04 + flowMag * 0.048;
+      const swayBias = Math.max(-0.14, Math.min(0.14, flow.vx * 0.75));
       const phase = dec.x * 0.9 + dec.z * 0.7;
       for (let i = 0; i < build.swayTargets.length; i++) {
         const obj = build.swayTargets[i];
-        obj.rotation.z = Math.sin(t * 1.15 + phase + i * 0.45) * 0.055;
+        obj.rotation.z = swayBias + Math.sin(t * (1.1 + flowMag * 0.35) + phase + i * 0.45) * swayAmp;
       }
     }
 

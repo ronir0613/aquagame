@@ -58,6 +58,11 @@ export function CarePanel() {
 
   const cleanPct = Math.round(conditions.cleanliness);
   const ammoniaPct = Math.round(conditions.ammonia);
+  const nitritePct = Math.round(conditions.nitrite ?? 0);
+  const nitratePct = Math.round(conditions.nitrate ?? 8);
+  const phVal = conditions.ph ?? 7.05;
+  const co2Val = conditions.co2 ?? 6;
+  const cyclePct = Math.round(conditions.cycleMaturity ?? 58);
   const oxygenPct = Math.round(conditions.oxygen);
   const algaePct = Math.round(conditions.algae);
 
@@ -152,12 +157,49 @@ export function CarePanel() {
           />
         </div>
 
+        {/* Nitrogen Cycle & pH/CO2 Balance */}
+        <div className="grid grid-cols-5 gap-1.5 mb-3">
+          <ChemChip
+            label="NO₂"
+            value={`${nitritePct}`}
+            warn={nitritePct >= 28}
+            tone={nitritePct >= 55 ? 'crit' : nitritePct >= 28 ? 'warn' : 'ok'}
+          />
+          <ChemChip
+            label="NO₃"
+            value={`${nitratePct}`}
+            warn={nitratePct >= 75}
+            tone={nitratePct >= 78 ? 'warn' : 'ok'}
+          />
+          <ChemChip
+            label="pH"
+            value={phVal.toFixed(1)}
+            warn={phVal < 6.5 || phVal > 7.8}
+            tone={phVal < 6.3 || phVal > 8.1 ? 'crit' : phVal < 6.5 || phVal > 7.8 ? 'warn' : 'ok'}
+          />
+          <ChemChip
+            label="CO₂"
+            value={`${Math.round(co2Val)}`}
+            warn={co2Val >= 22}
+            tone={co2Val >= 28 ? 'warn' : 'ok'}
+          />
+          <ChemChip
+            label="Cycle"
+            value={`${cyclePct}%`}
+            warn={cyclePct < 35}
+            tone={cyclePct < 35 ? 'warn' : 'ok'}
+          />
+        </div>
+
         {/* Hands-on maintenance actions */}
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
             onClick={waterChange}
-            disabled={(cleanPct >= 96 && ammoniaPct <= 8) || coins < WATER_CHANGE_COST}
+            disabled={
+              (cleanPct >= 96 && ammoniaPct <= 8 && nitritePct <= 6 && nitratePct <= 16) ||
+              coins < WATER_CHANGE_COST
+            }
             className="min-h-[38px] px-2.5 rounded-xl bg-[#1d615c] hover:bg-[#174f4b] disabled:bg-[#dfdacf] disabled:text-[#6e7d79] text-[#f7f5f0] text-xs font-medium tabular-nums transition-colors cursor-pointer disabled:cursor-not-allowed"
           >
             30% Change · {WATER_CHANGE_COST}
@@ -165,7 +207,14 @@ export function CarePanel() {
           <button
             type="button"
             onClick={cleanWater}
-            disabled={(cleanPct >= 99 && ammoniaPct <= 6 && algaePct <= 6) || coins < WATER_CLEAN_COST}
+            disabled={
+              (cleanPct >= 99 &&
+                ammoniaPct <= 6 &&
+                algaePct <= 6 &&
+                nitritePct <= 4 &&
+                nitratePct <= 10) ||
+              coins < WATER_CLEAN_COST
+            }
             className="min-h-[38px] px-2.5 rounded-xl bg-[#ebe7de] hover:bg-[#ded9cd] disabled:opacity-55 text-[#192422] text-xs font-medium tabular-nums transition-colors cursor-pointer disabled:cursor-not-allowed"
           >
             Deep Clean · {WATER_CLEAN_COST}
@@ -386,6 +435,30 @@ function ChemistryMeter({
           style={{ width: `${Math.max(3, value)}%`, backgroundColor: color }}
         />
       </div>
+    </div>
+  );
+}
+
+function ChemChip({
+  label,
+  value,
+  warn,
+  tone,
+}: {
+  label: string;
+  value: string;
+  warn?: boolean;
+  tone: 'ok' | 'warn' | 'crit';
+}) {
+  const valColor =
+    tone === 'crit' ? 'text-[#b9533e]' : tone === 'warn' ? 'text-[#a36c24]' : 'text-[#192422]';
+  const bg = warn ? 'bg-[#f4e9e4]' : 'bg-[#ebe7de]';
+  return (
+    <div className={`py-1.5 px-1 rounded-lg text-center ${bg}`}>
+      <div className={`text-[11px] font-semibold tabular-nums leading-tight ${valColor}`}>
+        {value}
+      </div>
+      <div className="text-[10px] text-[#6e7d79] leading-tight">{label}</div>
     </div>
   );
 }

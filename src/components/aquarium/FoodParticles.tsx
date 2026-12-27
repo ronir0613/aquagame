@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { FOOD_TYPE_MAP } from '../../data/gameplay';
+import { useGameStore } from '../../store/gameStore';
 import { feedingSystem } from '../../systems/FeedingSystem';
 
 const MAX_FOOD_INSTANCES = 72;
@@ -33,7 +34,11 @@ export function FoodParticles() {
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
     const t = state.clock.elapsedTime;
-    feedingSystem.step(dt, t);
+    const owned = useGameStore.getState().ownedUpgrades;
+    feedingSystem.step(dt, t, {
+      hasBioFilter: owned.includes('bio_filter'),
+      hasAerator: owned.includes('quiet_aerator'),
+    });
 
     if (foodMeshRef.current) {
       const particles = feedingSystem.particles;

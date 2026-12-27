@@ -40,6 +40,7 @@ import type {
   InteractionMode,
   LightingMood,
   LostFishRecord,
+  NotificationSettings,
   PersistedGameState,
   PlacedDecoration,
   PlayerProgress,
@@ -60,6 +61,16 @@ import {
   setTerrainOffsets,
 } from '../utils/terrain';
 import { haptics } from '../utils/haptics';
+import { sendBrowserNotification } from '../utils/notifications';
+
+const DEFAULT_NOTIFICATIONS: NotificationSettings = {
+  enabled: true,
+  waterAlerts: true,
+  feedingReminders: true,
+  healthAlerts: true,
+  dailyRewardReminders: true,
+  desktopNotifications: false,
+};
 
 let toastCounter = 1;
 let entityCounter = 100;
@@ -179,6 +190,11 @@ function createDefaultState(): PersistedGameState {
     conditions: {
       cleanliness: 94,
       ammonia: 6,
+      nitrite: 0,
+      nitrate: 8,
+      ph: 7.05,
+      co2: 6,
+      cycleMaturity: 58,
       oxygen: 94,
       algae: 5,
       temperature: 24.0,
@@ -206,6 +222,7 @@ function createDefaultState(): PersistedGameState {
     },
     settings: {
       muted: true,
+      sfxEnabled: true,
       soundscape: 'cozy_piano',
       lowQuality: false,
       showBubbles: true,
@@ -213,6 +230,7 @@ function createDefaultState(): PersistedGameState {
       autoDayNight: true,
       timeOfDay: 11.5,
       gameSpeed: 1,
+      notifications: { ...DEFAULT_NOTIFICATIONS },
     },
     savedAt: Date.now(),
   };
@@ -274,6 +292,16 @@ function hydrateInitialState(): {
       ...loaded.conditions,
       ammonia:
         typeof loaded.conditions?.ammonia === 'number' ? loaded.conditions.ammonia : 8,
+      nitrite:
+        typeof loaded.conditions?.nitrite === 'number' ? loaded.conditions.nitrite : 0,
+      nitrate:
+        typeof loaded.conditions?.nitrate === 'number' ? loaded.conditions.nitrate : 8,
+      ph: typeof loaded.conditions?.ph === 'number' ? loaded.conditions.ph : 7.05,
+      co2: typeof loaded.conditions?.co2 === 'number' ? loaded.conditions.co2 : 6,
+      cycleMaturity:
+        typeof loaded.conditions?.cycleMaturity === 'number'
+          ? loaded.conditions.cycleMaturity
+          : 58,
       oxygen:
         typeof loaded.conditions?.oxygen === 'number' ? loaded.conditions.oxygen : 94,
       algae:
@@ -314,6 +342,12 @@ function hydrateInitialState(): {
         loaded.settings?.gameSpeed === 2 || loaded.settings?.gameSpeed === 4
           ? loaded.settings.gameSpeed
           : 1,
+      sfxEnabled:
+        typeof loaded.settings?.sfxEnabled === 'boolean' ? loaded.settings.sfxEnabled : true,
+      notifications: {
+        ...DEFAULT_NOTIFICATIONS,
+        ...(loaded.settings?.notifications ?? {}),
+      },
       muted: true,
     },
     savedAt: Date.now(),
@@ -1046,7 +1080,15 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   cleanWater: () => {
     const s = get();
-    if (s.conditions.cleanliness >= 99 && s.conditions.ammonia <= 6 && s.conditions.algae <= 6) {
+    const nitrite = s.conditions.nitrite ?? 0;
+    const nitrate = s.conditions.nitrate ?? 0;
+    if (
+      s.conditions.cleanliness >= 99 &&
+      s.conditions.ammonia <= 6 &&
+      s.conditions.algae <= 6 &&
+      nitrite <= 4 &&
+      nitrate <= 10
+    ) {
       s.pushToast('Water is spotless', 'No deep clean needed right now.', 'info');
       return false;
     }
@@ -1057,12 +1099,19 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     audioEngine.playWaterClean();
     worldEffects.spawnBurst(0, 0.2, 0.4, 'teal', 18);
     const xpResult = applyXp(s.progress, 14);
+    const curPh = s.conditions.ph ?? 7.05;
     set({
       coins: s.coins - WATER_CLEAN_COST + xpResult.coinBonus,
       conditions: {
         ...s.conditions,
         cleanliness: 100,
         ammonia: Math.max(0, s.conditions.ammonia * 0.2),
+        nitrite: Math.max(0, nitrite * 0.25),
+        nitrate: Math.max(0, nitrate * 0.3),
+        ph: curPh + (7.05 - curPh) * 0.65,
+        co2: Math.max(4, (s.conditions.co2 ?? 6) * 0.72),
+        // Preserve most beneficial filter bacteria on careful deep clean
+        cycleMaturity: Math.max(25, (s.conditions.cycleMaturity ?? 58) - 3),
         algae: Math.max(0, s.conditions.algae * 0.45),
         oxygen: Math.min(100, Math.max(s.conditions.oxygen, 95)),
       },
@@ -1077,14 +1126,21 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       },
       cleanBurstTick: s.cleanBurstTick + 1,
     });
-    get().pushToast('Deep clean complete', 'Ammonia cleared and crystal water restored.', 'success');
+    get().pushToast('Deep clean complete', 'NH₃, NO₂ & NO₃ cleared; pH buffered.', 'success');
     get().saveNow();
     return true;
   },
 
   waterChange: () => {
     const s = get();
-    if (s.conditions.cleanliness >= 96 && s.conditions.ammonia <= 8) {
+    const nitrite = s.conditions.nitrite ?? 0;
+    const nitrate = s.conditions.nitrate ?? 0;
+    if (
+      s.conditions.cleanliness >= 96 &&
+      s.conditions.ammonia <= 8 &&
+      nitrite <= 6 &&
+      nitrate <= 16
+    ) {
       s.pushToast('Water looks fresh', 'No partial change needed yet.', 'info');
       return false;
     }
@@ -1095,12 +1151,17 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     audioEngine.playWaterClean();
     worldEffects.spawnBurst(-0.6, 0.4, 0.3, 'teal', 12);
     const xpResult = applyXp(s.progress, 9);
+    const curPh = s.conditions.ph ?? 7.05;
     set({
       coins: s.coins - WATER_CHANGE_COST + xpResult.coinBonus,
       conditions: {
         ...s.conditions,
         cleanliness: Math.min(100, s.conditions.cleanliness + 28),
-        ammonia: Math.max(0, s.conditions.ammonia * 0.5),
+        ammonia: Math.max(0, s.conditions.ammonia * 0.65),
+        nitrite: Math.max(0, nitrite * 0.65),
+        nitrate: Math.max(0, nitrate * 0.65),
+        ph: curPh + (7.08 - curPh) * 0.42,
+        co2: Math.max(4.5, (s.conditions.co2 ?? 6) * 0.85),
         oxygen: Math.min(100, s.conditions.oxygen + 16),
       },
       fish: s.fish.map((f) => ({
@@ -1114,7 +1175,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       },
       cleanBurstTick: s.cleanBurstTick + 1,
     });
-    get().pushToast('30% Water Change', 'Ammonia halved and fresh oxygen added.', 'success');
+    get().pushToast('30% Water Change', 'Toxins diluted 35% and carbonate buffer restored.', 'success');
     get().saveNow();
     return true;
   },
@@ -1152,10 +1213,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       conditions: {
         ...s.conditions,
         oxygen: Math.min(100, Math.max(96, s.conditions.oxygen + 28)),
+        co2: Math.max(3, (s.conditions.co2 ?? 6) - 2.2),
       },
       cleanBurstTick: s.cleanBurstTick + 1,
     });
-    get().pushToast('Oxygen boosted', 'Air stone rippling fresh bubbles.', 'success');
+    get().pushToast('Oxygen boosted', 'Air stone rippling fresh bubbles & off-gassing CO₂.', 'success');
   },
 
   buyMedicine: () => {
@@ -1690,13 +1752,16 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   stepSimulation: (dtSeconds) => {
     const s = get();
     const scaledDt = dtSeconds * s.settings.gameSpeed;
+    const decayedFood = feedingSystem.consumeDecayedCount();
     const { conditions, fish, lostFish, newlySickFish } = stepAquariumConditions(
       s.conditions,
       s.fish,
       s.decorations,
       s.ownedUpgrades,
       scaledDt,
-      s.settings.timeOfDay
+      s.settings.timeOfDay,
+      decayedFood,
+      s.customization.lampStyle
     );
     incomeAccumulator += calculatePassiveIncome(fish, scaledDt);
     let addedCoins = 0;
@@ -1716,40 +1781,64 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     });
 
     const now = Date.now();
+    const notifyCfg = s.settings.notifications ?? DEFAULT_NOTIFICATIONS;
+    const notifyBoth = (title: string, body: string) => {
+      if (!notifyCfg.enabled) return;
+      get().pushToast(title, body, 'warning');
+      if (notifyCfg.desktopNotifications) {
+        sendBrowserNotification(`Fish Out · ${title}`, body);
+      }
+    };
+
     if (lostFish.length > 0) {
       audioEngine.playAlert();
       haptics.warn();
       const first = lostFish[0];
-      get().pushToast(
-        `${first.nickname} passed away`,
-        `${first.cause}. Check Care panel to protect your tank.`,
-        'warning'
-      );
+      if (notifyCfg.enabled && notifyCfg.healthAlerts) {
+        notifyBoth(
+          `${first.nickname} passed away`,
+          `${first.cause}. Check Care panel to protect your tank.`
+        );
+      }
       get().saveNow();
     } else if (newlySickFish.length > 0) {
       audioEngine.playAlert();
       haptics.warn();
       const sf = newlySickFish[0];
       const info = getAilmentInfo(sf.ailment);
-      get().pushToast(
-        `${sf.nickname} fell ill: ${info?.label ?? 'Unwell'}`,
-        info?.hint ?? 'Inspect and treat with medicine.',
-        'warning'
-      );
-    } else if (now - lastWarnToastAt > 48000) {
-      if (conditions.ammonia >= 68) {
+      if (notifyCfg.enabled && notifyCfg.healthAlerts) {
+        notifyBoth(
+          `${sf.nickname} fell ill: ${info?.label ?? 'Unwell'}`,
+          info?.hint ?? 'Inspect and treat with medicine.'
+        );
+      }
+    } else if (notifyCfg.enabled && now - lastWarnToastAt > 48000) {
+      if (notifyCfg.waterAlerts && conditions.ammonia >= 68) {
         lastWarnToastAt = now;
         audioEngine.playAlert();
-        get().pushToast('Ammonia spike', 'Do a Water Change in Care before fish get sick.', 'warning');
-      } else if (conditions.oxygen <= 32) {
+        notifyBoth('Ammonia spike', 'Do a Water Change in Care before fish get sick.');
+      } else if (notifyCfg.waterAlerts && (conditions.nitrite ?? 0) >= 55) {
         lastWarnToastAt = now;
         audioEngine.playAlert();
-        get().pushToast('Oxygen critically low', 'Boost O₂ in the Care panel right away.', 'warning');
+        notifyBoth('Nitrite spike', 'Do a 30% water change to protect your school.');
+      } else if (notifyCfg.waterAlerts && conditions.oxygen <= 32) {
+        lastWarnToastAt = now;
+        audioEngine.playAlert();
+        notifyBoth('Oxygen critically low', 'Boost O₂ in the Care panel right away.');
+      } else if (
+        notifyCfg.feedingReminders &&
+        fish.some((f) => f.hunger >= 82)
+      ) {
+        lastWarnToastAt = now;
+        notifyBoth('Feeding reminder', 'Your fish are getting hungry — drop some flakes!');
       }
     }
   },
 
   updateSettings: (partial) => {
+    if (typeof partial.sfxEnabled === 'boolean') {
+      audioEngine.setSfxEnabled(partial.sfxEnabled);
+    }
     set((s) => ({ settings: { ...s.settings, ...partial } }));
     get().saveNow();
   },

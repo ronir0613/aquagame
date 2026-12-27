@@ -37,7 +37,15 @@ import {
   setTerrainOffsets,
 } from '../src/utils/terrain';
 import { formatTimeOfDay, getPhaseLabel, sampleDayNightInto, createSampledDayNight } from '../src/utils/dayNight';
-import type { FishInstance, TankConditions } from '../src/types/game';
+import {
+  getAmmoniaToxicityMultiplier,
+  getLampPhotosynthesisMultiplier,
+  getOxygenSaturationPct,
+  getSolarRaySlant,
+  getThermalMetabolismFactor,
+  sampleWaterCurrent,
+} from '../src/utils/waterPhysics';
+import type { FishInstance, PlacedDecoration, TankConditions } from '../src/types/game';
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -293,6 +301,99 @@ test('Save backup validator rejects corrupt JSON and accepts valid shape', () =>
     })
   );
   assert.ok(valid !== null);
+});
+
+test('Light physics, fluid current, Henry law O2, Emerson NH3, and Q10 metabolism scale correctly', () => {
+  // Lily-pipe outflow pushes leftward near upper-right corner
+  const jet = sampleWaterCurrent(3.1, 1.45, -0.65, {
+    hasBioFilter: true,
+    hasAerator: true,
+    tankWidth: 8.4,
+    tankDepth: 3.8,
+  });
+  assert.ok(jet.vx < -0.05, 'lily-pipe outflow should push water leftward');
+
+  // Air-stone plume drives upward velocity near back-right corner
+  const plume = sampleWaterCurrent(8.4 / 2 - 1.35, -0.4, -3.8 / 2 + 0.95, {
+    hasBioFilter: false,
+    hasAerator: true,
+    tankWidth: 8.4,
+    tankDepth: 3.8,
+  });
+  assert.ok(plume.vy > 0.1, 'air-stone plume should drive strong updraft');
+
+  // Emerson NH3 toxicity rises steeply with higher pH & warmer water
+  assert.ok(
+    getAmmoniaToxicityMultiplier(8.0, 28) > getAmmoniaToxicityMultiplier(7.0, 24) * 2,
+    'alkaline warm water must amplify toxic free NH3'
+  );
+  assert.ok(
+    getAmmoniaToxicityMultiplier(6.4, 20) < getAmmoniaToxicityMultiplier(7.0, 24),
+    'acidic cool water reduces unionized NH3 fraction'
+  );
+
+  // Henry's Law: cooler water holds higher dissolved O2 saturation than hot water
+  assert.ok(getOxygenSaturationPct(20) > getOxygenSaturationPct(30));
+
+  // Van 't Hoff Q10 metabolism speeds up in warmer water
+  assert.ok(getThermalMetabolismFactor(29) > getThermalMetabolismFactor(20));
+
+  // Planted spectrum lamp maximizes photosynthetic PAR compared to lunar moonlight
+  assert.ok(
+    getLampPhotosynthesisMultiplier('planted_spectrum', false) >
+      getLampPhotosynthesisMultiplier('lunar_blue', false)
+  );
+
+  // Solar god-ray slant shifts from morning (-) to afternoon (+)
+  assert.ok(getSolarRaySlant(8.5) < 0 && getSolarRaySlant(17.5) > 0);
+});
+
+test('Nitrogen cycle converts NH3 -> NO2 -> NO3 and plants consume CO2 in daylight', () => {
+  const plants: PlacedDecoration[] = [
+    { id: 'p1', typeId: 'vallisneria', x: -2, z: -1, rotationY: 0, scale: 1 },
+    { id: 'p2', typeId: 'amazon_sword', x: -1, z: -1, rotationY: 0, scale: 1 },
+    { id: 'p3', typeId: 'java_fern', x: 1, z: -1, rotationY: 0, scale: 1 },
+    { id: 'p4', typeId: 'red_ludwigia', x: 2, z: -1, rotationY: 0, scale: 1 },
+  ];
+  const fish = [makeTestFish('guppy'), makeTestFish('neon_tetra')];
+  let cond = makeTestConditions({
+    ammonia: 38,
+    nitrite: 2,
+    nitrate: 6,
+    ph: 7.0,
+    co2: 14,
+    cycleMaturity: 75,
+  });
+
+  for (let i = 0; i < 20; i++) {
+    const res = stepAquariumConditions(
+      cond,
+      fish,
+      plants,
+      ['bio_filter'],
+      10,
+      12.5,
+      0,
+      'planted_spectrum'
+    );
+    cond = res.conditions;
+  }
+  assert.ok((cond.nitrite ?? 0) > 2 || (cond.nitrate ?? 0) > 6, 'nitrogen cycle should produce NO2/NO3');
+  assert.ok((cond.co2 ?? 14) < 14, 'daylight photosynthesis should draw down dissolved CO2');
+
+  // Uneaten food decay spikes ammonia and reduces cleanliness immediately
+  const beforeDecay = cond.ammonia;
+  const decayed = stepAquariumConditions(cond, fish, [], [], 2, 12, 5, 'daylight_bar');
+  assert.ok(decayed.conditions.ammonia > beforeDecay + 4, 'rotting food should spike NH3');
+
+  // Health alerts detect NO2, NO3, and pH warnings accurately
+  const alerts = getTankHealthAlerts(
+    makeTestConditions({ nitrite: 60, nitrate: 82, ph: 6.2 }),
+    fish
+  );
+  assert.ok(alerts.some((a) => a.label.includes('NO₂')));
+  assert.ok(alerts.some((a) => a.label.includes('NO₃')));
+  assert.ok(alerts.some((a) => a.label.includes('pH')));
 });
 
 console.log(`\nALL ${passed} TESTS PASSED!`);

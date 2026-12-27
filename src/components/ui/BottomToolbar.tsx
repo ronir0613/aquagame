@@ -61,10 +61,17 @@ export function BottomToolbar() {
   const resetCustomTerrain = useGameStore((s) => s.resetCustomTerrain);
 
   const conditions = useGameStore((s) => s.conditions);
-  const rewardReady = canClaimDailyReward(progress);
+  const notifications = useGameStore((s) => s.settings.notifications);
+  const alertsEnabled = notifications ? notifications.enabled : true;
+  const rewardReady =
+    canClaimDailyReward(progress) &&
+    alertsEnabled &&
+    (notifications ? notifications.dailyRewardReminders : true);
   const alerts = getTankHealthAlerts(conditions, fish);
-  const needsCare = alerts.length > 0;
-  const criticalAlerts = alerts.filter((a) => a.severity === 'critical').length;
+  const showCareAlerts =
+    alertsEnabled && (notifications ? notifications.healthAlerts || notifications.waterAlerts : true);
+  const needsCare = showCareAlerts && alerts.length > 0;
+  const criticalAlerts = showCareAlerts ? alerts.filter((a) => a.severity === 'critical').length : 0;
   const claimableGoals = getClaimableGoalsCount({ progress, fish, ownedUpgrades });
 
   if (interactionMode === 'decorate' && placingType) {

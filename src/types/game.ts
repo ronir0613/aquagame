@@ -271,6 +271,16 @@ export interface TankConditions {
   targetTemperature: number;
   capacity: number;
   substrateId: SubstrateId;
+  /** Nitrite (NO₂⁻) scaled 0..100 — intermediate toxin in the nitrogen cycle */
+  nitrite?: number;
+  /** Nitrate (NO₃⁻) scaled 0..100 — end product absorbed by live plants & water changes */
+  nitrate?: number;
+  /** Acidity/alkalinity balance (6.0..8.5, neutral ~7.0) */
+  ph?: number;
+  /** Dissolved CO₂ in ppm (0..40) consumed by daylight photosynthesis */
+  co2?: number;
+  /** Beneficial nitrifying bacteria colony maturity (0..100%) */
+  cycleMaturity?: number;
 }
 
 export interface LostFishRecord {
@@ -317,8 +327,18 @@ export interface PlayerProgress {
   dailyStreak: number;
 }
 
+export interface NotificationSettings {
+  enabled: boolean;
+  waterAlerts: boolean;
+  feedingReminders: boolean;
+  healthAlerts: boolean;
+  dailyRewardReminders: boolean;
+  desktopNotifications: boolean;
+}
+
 export interface GameSettings {
   muted: boolean;
+  sfxEnabled?: boolean;
   soundscape: SoundscapeId;
   lowQuality: boolean;
   showBubbles: boolean;
@@ -326,6 +346,7 @@ export interface GameSettings {
   autoDayNight: boolean;
   timeOfDay: number; // 0..24 continuous hours
   gameSpeed: 1 | 2 | 4;
+  notifications?: NotificationSettings;
 }
 
 export type TerrainBrushMode = 'raise' | 'lower' | 'smooth' | 'flatten';

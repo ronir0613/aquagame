@@ -2,6 +2,7 @@ import { AlertTriangle, Moon, Settings, SlidersHorizontal, Sun, Volume2, VolumeX
 import { useGameStore } from '../../store/gameStore';
 import { getTankHealthAlerts, getUsedCapacity } from '../../systems/AquariumSystem';
 import { formatTimeOfDay, getPhaseLabel } from '../../utils/dayNight';
+import { ZeroOneMark } from './ZeroOneLogo';
 
 /**
  * Compact single-row top bar with brand mark, unboxed live metrics + XP progression strip,
@@ -36,12 +37,18 @@ export function TopBar() {
       <div className="mx-auto max-w-[1440px] flex items-center justify-between gap-3 px-3 py-2.5 md:px-6 md:py-3">
         {/* Zone 1: Brand Wordmark */}
         <div
-          className="pointer-events-auto flex items-center gap-2.5 px-3.5 py-2 rounded-xl border shadow-sm"
+          className="pointer-events-auto flex items-center gap-2 px-3 py-2 rounded-xl border shadow-sm"
           style={{
             backgroundColor: 'var(--surface-panel)',
             borderColor: 'var(--border-subtle)',
           }}
         >
+          <span
+            title="ZeroOne Studio"
+            className="w-6 h-6 rounded-md bg-black flex items-center justify-center shrink-0"
+          >
+            <ZeroOneMark size={12} color="#FFFFFF" />
+          </span>
           <span className="font-display text-lg md:text-xl font-semibold tracking-tight text-[#192422] whitespace-nowrap shrink-0 leading-none">
             Fish Out
           </span>

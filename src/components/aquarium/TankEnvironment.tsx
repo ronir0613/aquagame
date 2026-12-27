@@ -16,6 +16,11 @@ import {
   WATER_SURFACE_Y,
 } from '../../utils/terrain';
 import { getOakWoodTexture, getSubstrateTexture } from '../../utils/textures';
+import {
+  getSolarRaySlant,
+  sampleWaterCurrent,
+  type WaterCurrentVector,
+} from '../../utils/waterPhysics';
 
 const BUBBLE_COUNT = 64;
 const MOTE_COUNT = 75;
@@ -23,6 +28,7 @@ const MAX_PEBBLE_COUNT = 100;
 
 const _dummy = new THREE.Object3D();
 const _daySample = createSampledDayNight();
+const _envCurrent: WaterCurrentVector = { vx: 0, vy: 0, vz: 0 };
 const _cleanTop = new THREE.Color();
 const _dirtyTop = new THREE.Color('#9ab08e');
 const _cleanMid = new THREE.Color();
@@ -82,7 +88,7 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
   const cleanBurstTick = useGameStore((s) => s.cleanBurstTick);
 
   const waterSurfaceRef = useRef<THREE.Mesh>(null);
-  const waterMatRef = useRef<THREE.MeshPhysicalMaterial>(null);
+  const shaftsGroupRef = useRef<THREE.Group>(null);
   const bubblesRef = useRef<THREE.InstancedMesh>(null);
   const pebblesRef = useRef<THREE.InstancedMesh>(null);
   const motesRef = useRef<THREE.Points>(null);
@@ -286,7 +292,7 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
     };
   }, [pebbleGeo]);
 
-  // 2. Animated underwater caustics GLSL shader
+  // 2. Animated underwater caustics GLSL shader with chromatic dispersion & Beer-Lambert depth absorption
   const causticsMaterial = useMemo(() => {
     return new THREE.ShaderMaterial({
       transparent: true,
@@ -296,36 +302,62 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
         uTime: { value: 0 },
         uIntensity: { value: 0.24 },
         uColor: { value: new THREE.Color('#c8f2f0') },
+        uWaterSurfaceY: { value: WATER_SURFACE_Y },
+        uFloorY: { value: TANK_FLOOR_Y },
       },
       vertexShader: `
         varying vec2 vUv;
+        varying float vWorldY;
+        varying vec3 vWorldPos;
         void main() {
           vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldY = wp.y;
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
         }
       `,
       fragmentShader: `
         uniform float uTime;
         uniform float uIntensity;
         uniform vec3 uColor;
+        uniform float uWaterSurfaceY;
+        uniform float uFloorY;
         varying vec2 vUv;
+        varying float vWorldY;
+        varying vec3 vWorldPos;
 
         float causticWave(vec2 p, float t) {
           float w = 0.0;
-          w += sin(p.x * 7.2 + t * 0.9 + cos(p.y * 5.8 - t * 0.7));
-          w += sin(p.y * 8.1 - t * 0.8 + sin(p.x * 6.4 + t * 0.6));
-          w += cos((p.x + p.y) * 5.5 + t * 0.5);
+          w += sin(p.x * 7.2 + t * 0.92 + cos(p.y * 5.8 - t * 0.72));
+          w += sin(p.y * 8.1 - t * 0.8 + sin(p.x * 6.4 + t * 0.62));
+          w += cos((p.x + p.y) * 5.5 + t * 0.52);
           return pow(clamp((w / 3.0) * 0.5 + 0.5, 0.0, 1.0), 4.0);
         }
 
+        float dualCaustic(vec2 p, float t) {
+          float c1 = causticWave(p, t);
+          float c2 = causticWave(p * 1.38 + vec2(3.1, 1.7), t * 1.15);
+          return max(c1, c2 * 0.82);
+        }
+
         void main() {
-          vec2 p = vUv * vec2(2.6, 1.4);
-          float c1 = causticWave(p, uTime);
-          float c2 = causticWave(p * 1.35 + vec2(3.1, 1.7), uTime * 1.15);
-          float pattern = max(c1, c2 * 0.85);
-          float edgeFade = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x)
-                         * smoothstep(0.0, 0.1, vUv.y) * smoothstep(1.0, 0.9, vUv.y);
-          gl_FragColor = vec4(uColor, pattern * uIntensity * edgeFade);
+          // Subtle world-space mapping keeps caustic scale consistent across tank sizes
+          vec2 p = vWorldPos.xz * 0.34;
+          // Chromatic dispersion: red/green/blue wavelengths refract slightly differently
+          float cR = dualCaustic(p + vec2(0.011, 0.005), uTime);
+          float cG = dualCaustic(p, uTime);
+          float cB = dualCaustic(p - vec2(0.011, 0.005), uTime);
+          vec3 dispersed = vec3(cR, cG, cB);
+
+          // Beer-Lambert depth absorption: shallow mounds glow warmer & brighter, deep valleys shift cooler teal
+          float depth = clamp((uWaterSurfaceY - vWorldY) / max(0.5, uWaterSurfaceY - uFloorY), 0.0, 1.0);
+          vec3 absorption = exp(-vec3(1.15, 0.42, 0.24) * depth * 0.68);
+
+          float edgeFade = smoothstep(0.0, 0.07, vUv.x) * smoothstep(1.0, 0.93, vUv.x)
+                         * smoothstep(0.0, 0.09, vUv.y) * smoothstep(1.0, 0.91, vUv.y);
+          float lum = max(cR, max(cG, cB));
+          gl_FragColor = vec4(uColor * dispersed * absorption * 1.18, lum * uIntensity * edgeFade);
         }
       `,
     });
@@ -369,6 +401,108 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
     return g;
   }, [tankWidth, tankDepth]);
 
+  // 4. Optical water surface shader (Schlick Fresnel + Snell's Window + capillary ripples)
+  const waterSurfaceMaterial = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: { value: 0 },
+        uWaterColor: { value: new THREE.Color('#a8dede') },
+        uSpecColor: { value: new THREE.Color('#f4fbfc') },
+        uBurst: { value: 0 },
+        uOutflowPos: { value: new THREE.Vector2(3.5, -1.0) },
+        uStonePos: { value: new THREE.Vector2(2.8, -0.95) },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        void main() {
+          vUv = uv;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uWaterColor;
+        uniform vec3 uSpecColor;
+        uniform float uBurst;
+        uniform vec2 uOutflowPos;
+        uniform vec2 uStonePos;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+
+        void main() {
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          vec3 N = normalize(vWorldNormal);
+          if (!gl_FrontFacing) N = -N;
+
+          // Subtle concentric ripples from the air-stone plume and lily-pipe laminar jet
+          float dStone = length(vWorldPos.xz - uStonePos);
+          float stoneRing = sin(dStone * 15.0 - uTime * 5.2) * exp(-dStone * 1.45);
+          float dPipe = length(vWorldPos.xz - uOutflowPos);
+          float pipeWave = sin(dPipe * 10.5 - uTime * 4.4) * exp(-dPipe * 0.9);
+          float glint = pow(clamp(0.5 + 0.5 * (stoneRing * 0.65 + pipeWave * 0.55), 0.0, 1.0), 6.0);
+
+          // Schlick Fresnel approximation for air-water interface (F0 = 0.02)
+          float NdotV = clamp(abs(dot(N, V)), 0.0, 1.0);
+          float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 4.2);
+
+          // Snell's window: clearer view steeply downward; brighter mirror sheen at glancing angles
+          float snellClear = smoothstep(0.58, 0.92, NdotV);
+          float foamRing = smoothstep(0.65, 0.95, stoneRing) * exp(-dStone * 1.8) * (0.28 + uBurst * 0.25);
+
+          // Overhead specular highlight from lamp plane
+          vec3 L = normalize(vec3(0.08, 0.96, 0.14));
+          vec3 H = normalize(L + V);
+          float spec = pow(max(dot(N, H), 0.0), 48.0);
+
+          vec3 col = mix(uWaterColor, uSpecColor, clamp(fresnel * 0.72 + spec * 0.65 + glint * 0.18 + foamRing, 0.0, 1.0));
+          float alpha = mix(0.2 + fresnel * 0.36, 0.14, snellClear * 0.45) + spec * 0.32 + foamRing * 0.38;
+          gl_FragColor = vec4(col, clamp(alpha, 0.1, 0.68));
+        }
+      `,
+    });
+  }, []);
+
+  // 5. Subtle Fresnel glass rim sheen for realistic crystal tank panels
+  const frontGlassMaterial = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uTint: { value: new THREE.Color('#e6f5f4') },
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uTint;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        void main() {
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          vec3 N = normalize(vWorldNormal);
+          float fresnel = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 3.4);
+          gl_FragColor = vec4(uTint, 0.025 + fresnel * 0.14);
+        }
+      `,
+    });
+  }, []);
+
   const shaftMaterial = useMemo(() => {
     return new THREE.ShaderMaterial({
       transparent: true,
@@ -376,6 +510,7 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
       uniforms: {
+        uTime: { value: 0 },
         uOpacity: { value: 0.09 },
         uColor: { value: new THREE.Color('#d6f7f2') },
       },
@@ -387,13 +522,17 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
         }
       `,
       fragmentShader: `
+        uniform float uTime;
         uniform float uOpacity;
         uniform vec3 uColor;
         varying vec2 vUv;
         void main() {
           float vert = smoothstep(0.0, 0.85, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
           float horiz = sin(vUv.x * 3.14159);
-          float alpha = vert * pow(horiz, 1.6) * uOpacity;
+          // Animated refracted light streaks drifting through the shaft
+          float shimmer = 0.72 + 0.28 * sin(vUv.x * 16.0 - uTime * 1.15 + vUv.y * 4.0)
+                               * cos(vUv.x * 9.0 + uTime * 0.78);
+          float alpha = vert * pow(horiz, 1.6) * shimmer * uOpacity;
           gl_FragColor = vec4(uColor, alpha);
         }
       `,
@@ -448,10 +587,19 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
     return () => {
       causticsMaterial.dispose();
       backdropMaterial.dispose();
+      waterSurfaceMaterial.dispose();
+      frontGlassMaterial.dispose();
       shaftMaterial.dispose();
       lilyPipeGeo.dispose();
     };
-  }, [causticsMaterial, backdropMaterial, shaftMaterial, lilyPipeGeo]);
+  }, [
+    causticsMaterial,
+    backdropMaterial,
+    waterSurfaceMaterial,
+    frontGlassMaterial,
+    shaftMaterial,
+    lilyPipeGeo,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -580,14 +728,29 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
     backdropMaterial.uniforms.uMidColor.value.lerp(nf > 0.6 ? _cleanMid : _mixMid, lerpRate);
     backdropMaterial.uniforms.uBotColor.value.lerp(nf > 0.6 ? _cleanBot : _mixBot, lerpRate);
 
+    shaftMaterial.uniforms.uTime.value = t;
     shaftMaterial.uniforms.uOpacity.value =
-      (0.03 + cleanRatio * 0.07) * THREE.MathUtils.lerp(lampBoost, 0.55, nf);
+      (0.03 + cleanRatio * 0.075) * THREE.MathUtils.lerp(lampBoost, 0.55, nf);
     shaftMaterial.uniforms.uColor.value.lerp(_causticCol, lerpRate);
-
-    if (waterMatRef.current) {
-      _waterTarget.copy(_dayWater).lerp(_nightWater, nf);
-      waterMatRef.current.color.lerp(_waterTarget, lerpRate);
+    if (shaftsGroupRef.current) {
+      const targetSlant = getSolarRaySlant(hour);
+      shaftsGroupRef.current.rotation.z = THREE.MathUtils.lerp(
+        shaftsGroupRef.current.rotation.z,
+        targetSlant,
+        lerpRate * 0.8
+      );
     }
+
+    // Update Snell's Window water surface optics
+    _waterTarget.copy(_dayWater).lerp(_nightWater, nf);
+    waterSurfaceMaterial.uniforms.uTime.value = t;
+    waterSurfaceMaterial.uniforms.uWaterColor.value.lerp(_waterTarget, lerpRate);
+    waterSurfaceMaterial.uniforms.uSpecColor.value.lerp(_causticCol, lerpRate * 0.65);
+    waterSurfaceMaterial.uniforms.uBurst.value = burstTimerRef.current > 0 ? 1 : 0;
+    waterSurfaceMaterial.uniforms.uOutflowPos.value.set(halfW - 0.56, -halfD + 1.29);
+    waterSurfaceMaterial.uniforms.uStonePos.value.set(halfW - 1.35, -halfD + 0.95);
+    frontGlassMaterial.uniforms.uTint.value.lerp(_waterTarget, lerpRate * 0.5);
+
     if (moteMatRef.current) {
       _moteTarget.copy(_dayMote).lerp(_nightMote, nf);
       moteMatRef.current.color.lerp(_moteTarget, lerpRate);
@@ -655,13 +818,28 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
         const cycleLen = WATER_SURFACE_Y - -1.42;
         const progress = ((t * seed.speed * burstBoost + seed.phase) % cycleLen) / cycleLen;
         const by = -1.42 + progress * cycleLen;
+        // Sample water current so rising bubbles bow sideways inside the lily-pipe outflow!
+        const bFlow = sampleWaterCurrent(baseOriginX + seed.offsetX, by, baseOriginZ + seed.offsetZ, {
+          hasBioFilter,
+          hasAerator,
+          tankWidth,
+          tankDepth,
+          out: _envCurrent,
+        });
+        const driftScale = 0.65 * progress * (0.6 + progress);
         const bx = THREE.MathUtils.clamp(
-          baseOriginX + seed.offsetX + Math.sin(t * seed.wobble + seed.phase) * 0.08 * (0.4 + progress),
+          baseOriginX +
+            seed.offsetX +
+            bFlow.vx * driftScale +
+            Math.sin(t * seed.wobble + seed.phase) * 0.08 * (0.4 + progress),
           -halfW + 0.25,
           halfW - 0.25
         );
         const bz = THREE.MathUtils.clamp(
-          baseOriginZ + seed.offsetZ + Math.cos(t * seed.wobble * 0.8 + seed.phase) * 0.06,
+          baseOriginZ +
+            seed.offsetZ +
+            bFlow.vz * driftScale +
+            Math.cos(t * seed.wobble * 0.8 + seed.phase) * 0.06,
           -halfD + 0.25,
           halfD - 0.25
         );
@@ -676,16 +854,34 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
 
     if (motesRef.current) {
       const pos = motesGeo.attributes.position as THREE.BufferAttribute;
+      const maxX = halfW - 0.28;
+      const maxZ = halfD - 0.28;
       for (let i = 0; i < MOTE_COUNT; i++) {
-        const bx = moteBase[i * 3];
-        const by = moteBase[i * 3 + 1];
-        const bz = moteBase[i * 3 + 2];
-        pos.setXYZ(
-          i,
-          bx + Math.sin(t * 0.35 + i) * 0.14,
-          by + Math.cos(t * 0.28 + i * 1.3) * 0.1,
-          bz + Math.sin(t * 0.22 + i * 0.7) * 0.08
-        );
+        let mx = pos.getX(i);
+        let my = pos.getY(i);
+        let mz = pos.getZ(i);
+        const flow = sampleWaterCurrent(mx, my, mz, {
+          hasBioFilter,
+          hasAerator,
+          tankWidth,
+          tankDepth,
+          out: _envCurrent,
+        });
+        mx += (flow.vx * 0.95 + Math.sin(t * 0.35 + i) * 0.03) * dt;
+        my += (flow.vy * 0.85 + Math.cos(t * 0.28 + i * 1.3) * 0.025) * dt;
+        mz += (flow.vz * 0.85 + Math.sin(t * 0.22 + i * 0.7) * 0.02) * dt;
+
+        // Softly wrap motes inside the water column so gyre drift never drains one side
+        if (mx < -maxX) mx = maxX - 0.08;
+        if (mx > maxX) mx = -maxX + 0.08;
+        if (mz < -maxZ) mz = maxZ - 0.08;
+        if (mz > maxZ) mz = -maxZ + 0.08;
+        if (my < TANK_FLOOR_Y + 0.45 || my > WATER_SURFACE_Y - 0.14) {
+          mx = moteBase[i * 3];
+          my = moteBase[i * 3 + 1];
+          mz = moteBase[i * 3 + 2];
+        }
+        pos.setXYZ(i, mx, my, mz);
       }
       pos.needsUpdate = true;
     }
@@ -709,7 +905,9 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
     }
   });
 
-  const murkOpacity = Math.max(0, (0.9 - cleanRatio) * 0.25);
+  const algaeRatio = Math.max(0, Math.min(1, (algae - 10) / 90));
+  const murkOpacity = Math.max(0, (0.9 - cleanRatio) * 0.24 + algaeRatio * 0.1);
+  const murkColor = algaeRatio > 0.35 ? '#587846' : '#6f8054';
   const algaeFilmOpacity = Math.max(0, (algae - 16) / 84) * 0.2;
   const standCfg = STAND_TINTS[customization.standFinish];
   const frameCfg =
@@ -767,29 +965,29 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
         <NeriteSnail shellColor="#9c8a56" stripeColor="#352d1d" />
       </group>
 
-      {/* Soft Volumetric Daylight Shafts */}
+      {/* Soft Volumetric Daylight Shafts (angled by solar elevation) */}
       {!lowQuality && (
-        <group position={[0, 0.25, -0.55]} renderOrder={3}>
-          <mesh position={[-1.9, 0, 0]} rotation={[0, 0, -0.14]}>
+        <group ref={shaftsGroupRef} position={[0, 0.25, -0.55]} renderOrder={3}>
+          <mesh position={[-1.9, 0, 0]} rotation={[0, 0, -0.08]}>
             <planeGeometry args={[1.65, 3.3]} />
             <primitive object={shaftMaterial} attach="material" />
           </mesh>
-          <mesh position={[0.1, 0, -0.15]} rotation={[0, 0, 0.06]}>
+          <mesh position={[0.1, 0, -0.15]} rotation={[0, 0, 0.02]}>
             <planeGeometry args={[2.1, 3.3]} />
             <primitive object={shaftMaterial} attach="material" />
           </mesh>
-          <mesh position={[2.0, 0, 0.1]} rotation={[0, 0, 0.12]}>
+          <mesh position={[2.0, 0, 0.1]} rotation={[0, 0, 0.09]}>
             <planeGeometry args={[1.5, 3.3]} />
             <primitive object={shaftMaterial} attach="material" />
           </mesh>
         </group>
       )}
 
-      {/* Subtle Water Murkiness Overlay */}
+      {/* Subtle Beer-Lambert Turbidity & Chlorophyll Absorption Overlay */}
       {murkOpacity > 0.005 && (
         <mesh position={[0, -0.15, 0]} renderOrder={4}>
           <boxGeometry args={[tankWidth - 0.1, WATER_SURFACE_Y - TANK_FLOOR_Y - 0.1, tankDepth - 0.1]} />
-          <meshBasicMaterial color="#6f8054" transparent opacity={murkOpacity} depthWrite={false} />
+          <meshBasicMaterial color={murkColor} transparent opacity={murkOpacity} depthWrite={false} />
         </mesh>
       )}
 
@@ -811,24 +1009,14 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
         </group>
       )}
 
-      {/* Top Water Surface */}
+      {/* Optical Top Water Surface (Fresnel + Snell's Window + Capillary Ripples) */}
       <mesh
         ref={waterSurfaceRef}
         geometry={waterSurfaceGeo}
         position={[0, WATER_SURFACE_Y, 0]}
         renderOrder={5}
       >
-        <meshPhysicalMaterial
-          ref={waterMatRef}
-          color="#a8dede"
-          roughness={0.08}
-          metalness={0.05}
-          transparent
-          opacity={0.34}
-          clearcoat={1}
-          side={THREE.DoubleSide}
-          depthWrite={false}
-        />
+        <primitive object={waterSurfaceMaterial} attach="material" />
       </mesh>
 
       {/* Air stone diffuser tucked neatly behind back-right corner */}
@@ -973,15 +1161,7 @@ export function TankEnvironment({ lowQuality }: TankEnvironmentProps) {
         </mesh>
         <mesh position={[0, 0, halfD]}>
           <planeGeometry args={[tankWidth, TANK_HEIGHT]} />
-          <meshPhysicalMaterial
-            color="#e6f5f4"
-            transparent
-            opacity={0.055}
-            roughness={0.04}
-            metalness={0.06}
-            clearcoat={0.9}
-            depthWrite={false}
-          />
+          <primitive object={frontGlassMaterial} attach="material" />
         </mesh>
       </group>
 

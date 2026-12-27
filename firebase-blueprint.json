@@ -1,0 +1,168 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private player account profile isolated to the authenticated owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player display name from Google Sign-In.",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email (strictly owner-readable).",
+          "maxLength": 254
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional Google profile photo URL.",
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["ownerId", "displayName", "createdAt", "updatedAt"]
+    },
+    "AquariumSave": {
+      "title": "AquariumSave",
+      "description": "Cloud-synced aquarium state owned by a signed-in player using native maps and lists.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the parent user document.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "version": {
+          "type": "integer",
+          "description": "Save schema version number."
+        },
+        "coins": {
+          "type": "number",
+          "description": "Current aquarium coin balance."
+        },
+        "foodCount": {
+          "type": "number",
+          "description": "Total remaining food units."
+        },
+        "foodInventory": {
+          "type": "object",
+          "description": "Per-type food counts map."
+        },
+        "medicineCount": {
+          "type": "number",
+          "description": "Owned medicine doses."
+        },
+        "fish": {
+          "type": "array",
+          "description": "List of fish instances in the tank."
+        },
+        "memorial": {
+          "type": "array",
+          "description": "Memorial log of lost fish."
+        },
+        "decorations": {
+          "type": "array",
+          "description": "Placed tank decorations."
+        },
+        "ownedSubstrates": {
+          "type": "array",
+          "description": "Owned substrate preset IDs."
+        },
+        "ownedUpgrades": {
+          "type": "array",
+          "description": "Owned equipment upgrade IDs."
+        },
+        "ownedStyles": {
+          "type": "array",
+          "description": "Owned cosmetic style IDs."
+        },
+        "customization": {
+          "type": "object",
+          "description": "Active frame, stand, room, cat, tank size, terrain and pebble customization."
+        },
+        "customTerrain": {
+          "type": "array",
+          "description": "Optional sculpted heightmap array."
+        },
+        "conditions": {
+          "type": "object",
+          "description": "Water chemistry and tank environmental conditions."
+        },
+        "progress": {
+          "type": "object",
+          "description": "Player level, XP, discovery log, goals, and streak progress."
+        },
+        "settings": {
+          "type": "object",
+          "description": "Audio, visual, lighting, and notification preferences."
+        },
+        "savedAt": {
+          "type": "number",
+          "description": "Client save epoch timestamp in milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when cloud save was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when cloud save was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "version",
+        "coins",
+        "foodCount",
+        "foodInventory",
+        "medicineCount",
+        "fish",
+        "memorial",
+        "decorations",
+        "ownedSubstrates",
+        "ownedUpgrades",
+        "ownedStyles",
+        "customization",
+        "conditions",
+        "progress",
+        "settings",
+        "savedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile document storing verified Google identity metadata."
+    },
+    "/users/{userId}/aquariums/{tankId}": {
+      "schema": { "$ref": "#/entities/AquariumSave" },
+      "description": "Owner-only cloud save snapshots for the player's Fish Out aquarium."
+    }
+  }
+}

@@ -26,14 +26,19 @@ class AquariumAudioEngine {
   private reverbSend: GainNode | null = null;
   private ambientGain: GainNode | null = null;
   private ambientFilter: BiquadFilterNode | null = null;
+  private tankFlowGain: GainNode | null = null;
+  private tankFizzGain: GainNode | null = null;
   private lfoOsc: OscillatorNode | null = null;
   private lfoGain: GainNode | null = null;
   private muted = true;
+  private sfxEnabled = true;
   private soundscape: SoundscapeId = 'cozy_piano';
   private initialized = false;
   private accentTimer: number | null = null;
+  private bubbleLoopTimer: number | null = null;
   private chordIndex = 0;
   private catVoiceIdx = 0;
+  private lastClickAt = 0;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -161,8 +166,92 @@ class AquariumAudioEngine {
     this.ambientGain.connect(this.masterGain);
     noise.start();
 
+    // Dedicated living aquarium environment bed:
+    // 1) Gentle low canister-filter / underwater laminar current hum
+    const flowSrc = this.ctx.createBufferSource();
+    flowSrc.buffer = buffer;
+    flowSrc.loop = true;
+    const flowFilter = this.ctx.createBiquadFilter();
+    flowFilter.type = 'lowpass';
+    flowFilter.frequency.value = 185;
+    flowFilter.Q.value = 0.85;
+    const flowLfo = this.ctx.createOscillator();
+    const flowLfoGain = this.ctx.createGain();
+    flowLfo.frequency.value = 0.16;
+    flowLfoGain.gain.value = 42;
+    flowLfo.connect(flowLfoGain);
+    flowLfoGain.connect(flowFilter.frequency);
+    flowLfo.start();
+
+    this.tankFlowGain = this.ctx.createGain();
+    this.tankFlowGain.gain.value = 0.11;
+    flowSrc.connect(flowFilter);
+    flowFilter.connect(this.tankFlowGain);
+    this.tankFlowGain.connect(this.masterGain);
+    flowSrc.start();
+
+    // 2) Soft water-surface trickle / delicate air-stone shimmer
+    const fizzSrc = this.ctx.createBufferSource();
+    fizzSrc.buffer = buffer;
+    fizzSrc.loop = true;
+    const fizzFilter = this.ctx.createBiquadFilter();
+    fizzFilter.type = 'bandpass';
+    fizzFilter.frequency.value = 2600;
+    fizzFilter.Q.value = 0.55;
+    const fizzLfo = this.ctx.createOscillator();
+    const fizzLfoGain = this.ctx.createGain();
+    fizzLfo.frequency.value = 0.31;
+    fizzLfoGain.gain.value = 620;
+    fizzLfo.connect(fizzLfoGain);
+    fizzLfoGain.connect(fizzFilter.frequency);
+    fizzLfo.start();
+
+    this.tankFizzGain = this.ctx.createGain();
+    this.tankFizzGain.gain.value = 0.022;
+    fizzSrc.connect(fizzFilter);
+    fizzFilter.connect(this.tankFizzGain);
+    this.tankFizzGain.connect(this.masterGain);
+    fizzSrc.start();
+
     this.applySoundscapeParams();
     this.scheduleAccent(250);
+    this.scheduleEnvironmentBubble();
+  }
+
+  /** Organic micro-bubble pops that keep the aquarium environment sounding genuinely alive. */
+  private scheduleEnvironmentBubble(): void {
+    if (this.bubbleLoopTimer !== null) {
+      window.clearTimeout(this.bubbleLoopTimer);
+    }
+    const delay = 480 + Math.random() * 1450;
+    this.bubbleLoopTimer = window.setTimeout(() => {
+      if (!this.muted && this.ctx && this.ctx.state === 'running') {
+        this.playAmbientMicroBubble();
+        if (Math.random() < 0.38) {
+          window.setTimeout(() => this.playAmbientMicroBubble(), 95 + Math.random() * 130);
+        }
+      }
+      this.scheduleEnvironmentBubble();
+    }, delay);
+  }
+
+  private playAmbientMicroBubble(): void {
+    if (this.muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    const startFreq = 420 + Math.random() * 580;
+    const dur = 0.045 + Math.random() * 0.055;
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(startFreq * (1.7 + Math.random() * 0.65), now + dur);
+    gain.gain.setValueAtTime(0.0004, now);
+    gain.gain.linearRampToValueAtTime(0.012 + Math.random() * 0.01, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0004, now + dur + 0.015);
+    osc.connect(gain);
+    this.connectMusical(gain, 0.3);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
   }
 
   private applySoundscapeParams(): void {
@@ -295,8 +384,16 @@ class AquariumAudioEngine {
     }
   }
 
+  public setSfxEnabled(enabled: boolean): void {
+    this.sfxEnabled = enabled;
+  }
+
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public unlockAudio(): void {
+    this.ensureContext();
   }
 
   /** Warm felt-piano / mellow Rhodes chord with delicate top melody note. */
@@ -544,25 +641,97 @@ class AquariumAudioEngine {
     osc.stop(now + 0.06);
   }
 
+  /** Satisfying layered tactile click: crisp transient tick + warm rounded glass-wood body. */
   public playClick(): void {
+    if (this.muted || !this.sfxEnabled) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastClickAt < 45) return;
+    this.lastClickAt = nowMs;
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    const jitter = 0.96 + Math.random() * 0.08;
+
+    // 1) Warm wooden/marimba body
+    const body = ctx.createOscillator();
+    const bodyGain = ctx.createGain();
+    body.type = 'sine';
+    body.frequency.setValueAtTime(520 * jitter, now);
+    body.frequency.exponentialRampToValueAtTime(240 * jitter, now + 0.042);
+    bodyGain.gain.setValueAtTime(0.001, now);
+    bodyGain.gain.linearRampToValueAtTime(0.095, now + 0.004);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
+    body.connect(bodyGain);
+    this.connectMusical(bodyGain, 0.14);
+    body.start(now);
+    body.stop(now + 0.06);
+
+    // 2) Crisp tactile mechanical transient click
+    const tick = ctx.createOscillator();
+    const tickFilter = ctx.createBiquadFilter();
+    const tickGain = ctx.createGain();
+    tick.type = 'triangle';
+    tick.frequency.setValueAtTime(1680 * jitter, now);
+    tick.frequency.exponentialRampToValueAtTime(760 * jitter, now + 0.014);
+    tickFilter.type = 'highpass';
+    tickFilter.frequency.value = 950;
+    tickGain.gain.setValueAtTime(0.001, now);
+    tickGain.gain.linearRampToValueAtTime(0.055, now + 0.002);
+    tickGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.019);
+    tick.connect(tickFilter);
+    tickFilter.connect(tickGain);
+    tickGain.connect(this.masterGain);
+    tick.start(now);
+    tick.stop(now + 0.024);
+  }
+
+  /** Pleasant ascending/descending two-note chime for switches & toggles. */
+  public playToggle(isOn: boolean): void {
+    if (this.muted || !this.sfxEnabled) return;
+    const nowMs = performance.now();
+    this.lastClickAt = nowMs;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    const pair = isOn ? [523.25, 659.25] : [493.88, 392.0];
+    pair.forEach((freq, idx) => {
+      const t = now + idx * 0.042;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.065, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.14);
+      osc.connect(g);
+      this.connectMusical(g, 0.25);
+      osc.start(t);
+      osc.stop(t + 0.16);
+    });
+  }
+
+  /** Refined airy monochrome sonic logo when entering from the ZeroOne intro screen. */
+  public playIntroChime(): void {
     if (this.muted) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(540, now);
-    osc.frequency.exponentialRampToValueAtTime(380, now + 0.035);
-
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.055, now + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
-
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.05);
+    const chord = [196.0, 293.66, 392.0, 587.33];
+    chord.forEach((freq, idx) => {
+      const t = now + idx * 0.075;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = idx < 2 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.0005, t);
+      g.gain.linearRampToValueAtTime(idx === 0 ? 0.075 : 0.048, t + 0.06);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + 1.85);
+      osc.connect(g);
+      this.connectMusical(g, 0.72);
+      osc.start(t);
+      osc.stop(t + 1.95);
+    });
   }
 
   public playWaterClean(): void {
@@ -890,6 +1059,10 @@ class AquariumAudioEngine {
     if (this.accentTimer !== null) {
       window.clearTimeout(this.accentTimer);
       this.accentTimer = null;
+    }
+    if (this.bubbleLoopTimer !== null) {
+      window.clearTimeout(this.bubbleLoopTimer);
+      this.bubbleLoopTimer = null;
     }
     if (this.ctx) {
       void this.ctx.close().catch(() => {});

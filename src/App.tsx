@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle, Award, Camera, Clock, Eye } from 'lucide-react';
 import { FISH_SPECIES_MAP } from './data/fish';
 import { AquariumScene } from './scenes/AquariumScene';
@@ -14,12 +14,14 @@ import { FishIllustration } from './components/ui/FishIllustration';
 import { FishInspector } from './components/ui/FishInspector';
 import { GoalsPanel } from './components/ui/GoalsPanel';
 import { SettingsPanel } from './components/ui/SettingsPanel';
+import { StudioIntro } from './components/ui/StudioIntro';
 import { ToastBanner } from './components/ui/ToastBanner';
 import { TopBar } from './components/ui/TopBar';
 import { ViewMenu } from './components/ui/ViewMenu';
 import { OfflineIndicator } from './components/ui/OfflineIndicator';
 
 export default function App() {
+  const [showIntro, setShowIntro] = useState(true);
   const activePanel = useGameStore((s) => s.activePanel);
   const photoMode = useGameStore((s) => s.photoMode);
   const discoveryCelebration = useGameStore((s) => s.discoveryCelebration);
@@ -33,7 +35,9 @@ export default function App() {
   const saveNow = useGameStore((s) => s.saveNow);
 
   useEffect(() => {
-    audioEngine.setSoundscape(useGameStore.getState().settings.soundscape);
+    const initialSettings = useGameStore.getState().settings;
+    audioEngine.setSoundscape(initialSettings.soundscape);
+    audioEngine.setSfxEnabled(initialSettings.sfxEnabled ?? true);
     const simTimer = window.setInterval(() => {
       if (document.hidden) return;
       stepSimulation(1);
@@ -83,8 +87,18 @@ export default function App() {
         else if (s.interactionMode !== 'inspect') s.setInteractionMode('inspect');
       }
     };
+    const onGlobalButtonClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const btn = target?.closest('button');
+      if (!btn || btn.disabled) return;
+      audioEngine.playClick();
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    document.addEventListener('click', onGlobalButtonClick, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('click', onGlobalButtonClick, true);
+    };
   }, []);
 
   return (
@@ -95,8 +109,18 @@ export default function App() {
           <AquariumScene />
         </div>
 
-        {/* Non-obtrusive HUD (completely hidden in Photo Mode) */}
-        {!photoMode && (
+        {/* ZeroOne Studio Intro & Welcome Reveal */}
+        {showIntro && (
+          <StudioIntro
+            onEnter={(enableAudio) => {
+              useGameStore.getState().updateSettings({ muted: !enableAudio });
+              setShowIntro(false);
+            }}
+          />
+        )}
+
+        {/* Non-obtrusive HUD (completely hidden in Photo Mode & Intro) */}
+        {!photoMode && !showIntro && (
           <>
             <TopBar />
             <OfflineIndicator />

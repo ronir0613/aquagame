@@ -1,0 +1,148 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 600))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAquariumSave(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'version', 'coins', 'foodCount', 'foodInventory',
+          'medicineCount', 'fish', 'memorial', 'decorations',
+          'ownedSubstrates', 'ownedUpgrades', 'ownedStyles',
+          'customization', 'conditions', 'progress', 'settings',
+          'savedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'version', 'coins', 'foodCount', 'foodInventory',
+          'medicineCount', 'fish', 'memorial', 'decorations',
+          'ownedSubstrates', 'ownedUpgrades', 'ownedStyles',
+          'customization', 'customTerrain', 'conditions', 'progress', 'settings',
+          'savedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.version is int && data.version >= 1 && data.version <= 10
+        && data.coins is number && data.coins >= 0 && data.coins <= 100000000
+        && data.foodCount is number && data.foodCount >= 0 && data.foodCount <= 100000
+        && data.foodInventory is map
+        && data.medicineCount is number && data.medicineCount >= 0 && data.medicineCount <= 10000
+        && data.fish is list && data.fish.size() <= 100
+        && data.memorial is list && data.memorial.size() <= 200
+        && data.decorations is list && data.decorations.size() <= 120
+        && data.ownedSubstrates is list && data.ownedSubstrates.size() <= 30
+        && (data.ownedSubstrates.size() == 0 || data.ownedSubstrates[0] is string)
+        && data.ownedUpgrades is list && data.ownedUpgrades.size() <= 30
+        && (data.ownedUpgrades.size() == 0 || data.ownedUpgrades[0] is string)
+        && data.ownedStyles is list && data.ownedStyles.size() <= 200
+        && (data.ownedStyles.size() == 0 || data.ownedStyles[0] is string)
+        && data.customization is map
+        && (!('customTerrain' in data) || (data.customTerrain is list && data.customTerrain.size() <= 4096))
+        && data.conditions is map
+        && data.progress is map
+        && data.settings is map
+        && data.savedAt is number && data.savedAt > 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: Private User Profile (PII isolated to Owner only) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // --- Subcollection: Owner's Cloud-Synced Aquarium Saves ---
+      match /aquariums/{tankId} {
+        allow get: if isValidId(userId) && isValidId(tankId) && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(tankId)
+          && isOwner(userId)
+          && isValidAquariumSave(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(tankId)
+          && isOwner(userId)
+          && isValidAquariumSave(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'version', 'coins', 'foodCount', 'foodInventory', 'medicineCount',
+            'fish', 'memorial', 'decorations', 'ownedSubstrates',
+            'ownedUpgrades', 'ownedStyles', 'customization', 'customTerrain',
+            'conditions', 'progress', 'settings', 'savedAt', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isValidId(userId) && isValidId(tankId) && isOwner(userId);
+      }
+    }
+  }
+}
