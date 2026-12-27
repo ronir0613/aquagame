@@ -109,7 +109,7 @@ export default function App() {
           <AquariumScene />
         </div>
 
-        {/* ZeroOne Studio Intro & Welcome Reveal */}
+        {/* LastVector Game Studio Intro & Welcome Reveal */}
         {showIntro && (
           <StudioIntro
             onEnter={(enableAudio) => {

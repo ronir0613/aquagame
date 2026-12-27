@@ -1,14 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import { audioEngine } from '../../systems/AudioSystem';
-import { ZeroOneLockup, ZeroOneMark } from './ZeroOneLogo';
 
 interface StudioIntroProps {
   onEnter: (enableAudio: boolean) => void;
 }
 
 /**
- * Monochrome black-and-white opening sequence for ZeroOne Atelier,
+ * Monochrome black-and-white opening sequence for LastVector Game Studio,
  * dissolving seamlessly into the "Take care of your aquarium" entry reveal
  * over the live breathing 3D tank.
  */
@@ -51,25 +50,22 @@ export function StudioIntro({ onEnter }: StudioIntroProps) {
       }`}
       role="dialog"
       aria-modal="true"
-      aria-label="ZeroOne Studio Intro"
+      aria-label="LastVector Game Studio Intro"
     >
-      {/* Pure Black & White ZeroOne Studio Splash */}
+      {/* Pure Black & White LastVector Game Studio Splash */}
       <div
         onClick={handleSkipBrand}
         className={`absolute inset-0 bg-[#000000] text-[#ffffff] flex flex-col items-center justify-center px-6 cursor-pointer transition-opacity duration-700 ${
           stage === 'brand' ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
-        {/* Minimal architectural hairline corner marks */}
-        <div className="pointer-events-none absolute inset-6 sm:inset-10 border border-white/10" />
-        <div className="pointer-events-none absolute top-6 left-6 sm:top-10 sm:left-10 w-5 h-5 border-t border-l border-white/75" />
-        <div className="pointer-events-none absolute top-6 right-6 sm:top-10 sm:right-10 w-5 h-5 border-t border-r border-white/75" />
-        <div className="pointer-events-none absolute bottom-6 left-6 sm:bottom-10 sm:left-10 w-5 h-5 border-b border-l border-white/75" />
-        <div className="pointer-events-none absolute bottom-6 right-6 sm:bottom-10 sm:right-10 w-5 h-5 border-b border-r border-white/75" />
-
-        {/* Exact high-resolution vector ZeroOne Studio lockup */}
-        <div className="w-full max-w-[460px] zeroone-rise">
-          <ZeroOneLockup />
+        <div className="w-full max-w-3xl zeroone-rise flex items-center justify-center">
+          <img
+            src="/assets/aistudio/image_00e447a1.png"
+            alt="LastVector Game Studio"
+            className="w-full h-auto max-h-[52vh] object-contain select-none pointer-events-none"
+            draggable={false}
+          />
         </div>
 
         {/* Hairline progress bar */}
@@ -92,11 +88,15 @@ export function StudioIntro({ onEnter }: StudioIntroProps) {
         }}
       >
         <div className="max-w-lg w-full flex flex-col items-center">
-          {/* Tiny monochrome studio credit mark */}
+          {/* Minimal monochrome studio credit badge matching LastVector brackets */}
           <div className="inline-flex items-center gap-2.5 mb-7 px-3.5 py-1.5 border border-white/25 bg-black/60 text-white text-[10px] font-medium tracking-[0.28em] uppercase">
-            <ZeroOneMark size={13} color="#FFFFFF" />
+            <span className="relative px-1 font-bold tracking-wider">
+              <span className="absolute -top-0.5 -left-0.5 w-1.5 h-1.5 border-t border-l border-white/85" aria-hidden="true" />
+              <span className="absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 border-b border-r border-white/85" aria-hidden="true" />
+              LV
+            </span>
             <span className="w-px h-3 bg-white/30" aria-hidden="true" />
-            <span>ZeroOne Studio · Fish Out</span>
+            <span>LastVector · Fish Out</span>
           </div>
 
           <h2 className="font-display text-4xl sm:text-5xl font-semibold tracking-tight text-white leading-[1.08] drop-shadow-lg">

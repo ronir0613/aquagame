@@ -711,7 +711,7 @@ class AquariumAudioEngine {
     });
   }
 
-  /** Refined airy monochrome sonic logo when entering from the ZeroOne intro screen. */
+  /** Refined airy monochrome sonic logo when entering from the LastVector Game Studio intro screen. */
   public playIntroChime(): void {
     if (this.muted) return;
     const ctx = this.ensureContext();
